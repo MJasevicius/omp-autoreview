@@ -4,6 +4,14 @@ An [omp](https://github.com/can1357/oh-my-pi) extension that answers tool approv
 
 It only handles prompts omp would show you anyway. It never approves anything omp's own rules block, and it is not a sandbox.
 
+## Why
+
+omp has no built-in equivalent of [Claude Code's auto mode](https://www.anthropic.com/research/claude-code-auto-mode), where routine work runs without a prompt and commits, pushes and destructive actions still need a person. Its approval modes and allow rules decide by tool tier and pattern: each call is either approved by hand or approved without anyone judging it.
+
+Existing classifier plugins hook omp's `tool_call` event. That hook runs before omp's approval check and can block a call but not approve it, so these plugins rely on `yolo` mode: if the plugin is not loaded, nothing is reviewed. What happens when the classifier fails is up to each plugin, and some block the call.
+
+omp-autoreview answers omp's own approval prompt instead of replacing it. omp keeps a prompting approval mode and your rules. If the extension is not loaded, the model is unavailable, the review times out or the verdict is unclear, the normal dialog appears. The extension can only remove prompts, never add permissions.
+
 ## How a prompt is decided
 
 ```mermaid
@@ -33,6 +41,7 @@ That is all you need. Pin a release with `github:MJasevicius/omp-autoreview#v0.2
 Requirements:
 
 - omp with extension approval events (tested on v19.6.1)
+- an approval mode that prompts (`always-ask`, `always-ask-cached` or `write`); in omp's default `yolo` mode there are no prompts to answer
 - `git` on `PATH`
 - credentials for the classifier model, `anthropic/claude-sonnet-5` by default
 
