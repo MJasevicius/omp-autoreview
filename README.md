@@ -28,7 +28,7 @@ flowchart TD
 omp install github:MJasevicius/omp-autoreview
 ```
 
-That is all you need. Pin a release with `github:MJasevicius/omp-autoreview#v0.2.0`. Start a new omp session afterwards, and update later with `omp plugin upgrade omp-autoreview`.
+That is all you need. Pin a release with `github:MJasevicius/omp-autoreview#v0.2.1`. Start a new omp session afterwards, and update later with `omp plugin upgrade omp-autoreview`.
 
 Requirements:
 

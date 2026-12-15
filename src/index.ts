@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { summarize, writeAudit } from "./audit";
+import { completeSubcommand } from "./command";
 import { CONFIG_PATH, type Config, loadConfig, saveModel } from "./config";
 import { decide, type GateState, type Outcome } from "./gate";
 import { review } from "./review";
@@ -147,6 +148,7 @@ export default function autoreview(pi: ExtensionAPI) {
 
 	pi.registerCommand("autoreview", {
 		description: "Auto-review of tool approvals: on | off | status | model [provider/id] | usage",
+		getArgumentCompletions: completeSubcommand,
 		handler: async (args, ctx) => {
 			const [sub = "", ...rest] = args.trim().split(/\s+/);
 			if (sub === "model") return chooseModel(ctx, rest.join(" "));

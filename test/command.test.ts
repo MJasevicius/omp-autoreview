@@ -1,0 +1,22 @@
+import { describe, expect, test } from "bun:test";
+import { completeSubcommand } from "../src/command";
+
+describe("completeSubcommand", () => {
+	const cases: Array<{ name: string; prefix: string; want: string[] }> = [
+		{ name: "empty prefix lists every subcommand", prefix: "", want: ["status", "on", "off", "model", "usage"] },
+		{ name: "shared prefix lists both toggles", prefix: "o", want: ["on", "off"] },
+		{ name: "partial name", prefix: "us", want: ["usage"] },
+		{ name: "partial model", prefix: "mo", want: ["model"] },
+		{ name: "full name still offered", prefix: "model", want: ["model"] },
+		{ name: "unknown prefix", prefix: "x", want: [] },
+		{ name: "case differs from handler", prefix: "Mo", want: [] },
+		{ name: "model argument is free-form", prefix: "model ", want: [] },
+		{ name: "model argument with text", prefix: "model openai/", want: [] },
+	];
+
+	for (const c of cases) {
+		test(c.name, () => {
+			expect(completeSubcommand(c.prefix).map(sub => sub.value)).toEqual(c.want);
+		});
+	}
+});
