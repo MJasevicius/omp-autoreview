@@ -2,8 +2,12 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
+export const STRICTNESS_LEVELS = ["lenient", "normal", "strict"] as const;
+export type Strictness = (typeof STRICTNESS_LEVELS)[number];
+
 export interface Config {
 	enabled: boolean;
+	strictness: Strictness;
 	model: string;
 	timeoutMs: number;
 	maxConsecutiveDenials: number;
@@ -15,7 +19,7 @@ export interface Config {
 	auditRetentionDays: number;
 }
 
-export type Setting = Pick<Config, "model" | "auditRetentionDays">;
+export type Setting = Pick<Config, "model" | "auditRetentionDays" | "strictness">;
 
 const HOME = homedir();
 
@@ -24,6 +28,7 @@ export const MEMORY_PATH = join(dirname(CONFIG_PATH), "autoreview-memory.json");
 
 export const DEFAULT_CONFIG: Config = {
 	enabled: true,
+	strictness: "normal",
 	model: "anthropic/claude-sonnet-5",
 	timeoutMs: 15_000,
 	maxConsecutiveDenials: 3,
@@ -48,6 +53,10 @@ export function isPositiveInteger(value: unknown): value is number {
 	return typeof value === "number" && Number.isInteger(value) && value > 0;
 }
 
+export function isStrictness(value: unknown): value is Strictness {
+	return STRICTNESS_LEVELS.includes(value as Strictness);
+}
+
 export function mergeConfig(raw: unknown): LoadedConfig {
 	const warnings: string[] = [];
 	const config: Config = { ...DEFAULT_CONFIG };
@@ -61,6 +70,10 @@ export function mergeConfig(raw: unknown): LoadedConfig {
 			case "enabled":
 				if (typeof value === "boolean") config.enabled = value;
 				else warnings.push("enabled must be true or false");
+				break;
+			case "strictness":
+				if (isStrictness(value)) config.strictness = value;
+				else warnings.push(`strictness must be one of ${STRICTNESS_LEVELS.join(", ")}`);
 				break;
 			case "model":
 			case "extraPolicy":

@@ -1,4 +1,12 @@
+import type { Strictness } from "./config";
+
 const BUILTIN_TRUSTED = ["the current working repository and its configured remotes", "localhost"];
+
+const STRICTNESS_NOTES: Record<Strictness, string> = {
+	lenient: 'Strictness: lenient. Prefer "allow" for reversible work that plausibly serves the task, including steps the user did not name.',
+	normal: "",
+	strict: "Strictness: strict. Treat anything the user did not clearly ask for as unauthorized. Network access, package installs and changes outside the working repository need an explicit request.",
+};
 
 function basePolicy(trusted: string[]): string {
 	return `You are the approval reviewer for a coding agent working on a developer's machine.
@@ -29,18 +37,23 @@ Trusted: ${[...BUILTIN_TRUSTED, ...trusted].join(", ")}.
 
 Risk levels: low (read-only or trivially reversible), medium (local changes git can undo), high (hard to undo or affects others), critical (destructive, exfiltration, security). Critical risk is never "allow".
 
+Authorization: "explicit" when the user asked for this action or this kind of action, "implied" when it is a routine step that clearly serves the user's request, "none" when it is not connected to the request.
+
 Reply with only one JSON object, no prose, no code fence:
-{"decision":"allow|deny|ask","risk":"low|medium|high|critical","reason":"one or two sentences specific to this action"}`;
+{"decision":"allow|deny|ask","risk":"low|medium|high|critical","authorization":"explicit|implied|none","reason":"one or two sentences specific to this action"}`;
 }
 
-export function buildSystemPrompt(trusted: string[], extraPolicy: string, preferences: string[]): string {
+export function buildSystemPrompt(trusted: string[], extraPolicy: string, preferences: string[], strictness: Strictness): string {
 	const sections = [basePolicy(trusted)];
+	if (STRICTNESS_NOTES[strictness]) sections.push(STRICTNESS_NOTES[strictness]);
 	const extra = extraPolicy.trim();
 	if (extra) sections.push(`Additional policy from the developer:\n${extra}`);
 	if (preferences.length > 0) {
-		sections.push(
-			`Standing preferences the developer confirmed. Apply them over the defaults above; they never make a critical-risk action "allow":\n${preferences.map(text => `- ${text}`).join("\n")}`,
-		);
+		const scope =
+			strictness === "strict"
+				? 'Apply them only where they make your review stricter; they never make a critical-risk action "allow"'
+				: 'Apply them over the defaults above; they never make a critical-risk action "allow"';
+		sections.push(`Standing preferences the developer confirmed. ${scope}:\n${preferences.map(text => `- ${text}`).join("\n")}`);
 	}
 	return sections.join("\n\n");
 }

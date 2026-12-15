@@ -18,6 +18,9 @@ describe("mergeConfig", () => {
 		{ name: "retention defaults to 90 days", raw: {}, check: c => expect(c.auditRetentionDays).toBe(90), warnings: 0 },
 		{ name: "retention is configurable", raw: { auditRetentionDays: 30 }, check: c => expect(c.auditRetentionDays).toBe(30), warnings: 0 },
 		{ name: "fractional retention warns", raw: { auditRetentionDays: 1.5 }, check: c => expect(c.auditRetentionDays).toBe(90), warnings: 1 },
+		{ name: "strictness defaults to normal", raw: {}, check: c => expect(c.strictness).toBe("normal"), warnings: 0 },
+		{ name: "strictness can be strict", raw: { strictness: "strict" }, check: c => expect(c.strictness).toBe("strict"), warnings: 0 },
+		{ name: "unknown strictness warns and stays normal", raw: { strictness: "paranoid" }, check: c => expect(c.strictness).toBe("normal"), warnings: 1 },
 		{ name: "non-object warns", raw: ["x"], check: c => expect(c).toEqual(DEFAULT_CONFIG), warnings: 1 },
 	];
 
@@ -51,6 +54,13 @@ describe("saveSetting", () => {
 			existing: '{"model":"x"}',
 			save: path => saveSetting("auditRetentionDays", 30, path),
 			wantFile: '{\n\t"model": "x",\n\t"auditRetentionDays": 30\n}\n',
+			wantError: false,
+		},
+		{
+			name: "saves strictness",
+			existing: '{"model":"x"}',
+			save: path => saveSetting("strictness", "strict", path),
+			wantFile: '{\n\t"model": "x",\n\t"strictness": "strict"\n}\n',
 			wantError: false,
 		},
 		{ name: "invalid JSON is left untouched", existing: '{"trusted": [', save: model, wantFile: '{"trusted": [', wantError: true },

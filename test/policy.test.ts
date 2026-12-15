@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import type { Strictness } from "../src/config";
 import { buildSystemPrompt } from "../src/policy";
 
 describe("buildSystemPrompt", () => {
-	const cases: Array<{ name: string; trusted: string[]; extraPolicy: string; preferences?: string[]; contains: string[]; excludes: string[] }> = [
+	const cases: Array<{ name: string; trusted: string[]; extraPolicy: string; preferences?: string[]; strictness?: Strictness; contains: string[]; excludes: string[] }> = [
 		{
 			name: "defaults trust only the repo and localhost",
 			trusted: [],
@@ -45,13 +46,30 @@ describe("buildSystemPrompt", () => {
 			extraPolicy: "Never run make deploy.",
 			preferences: ["Commits do not need the developer.", "Always ask before kubectl."],
 			contains: ["Never run make deploy.\n\nStanding preferences", "\n- Commits do not need the developer.\n- Always ask before kubectl."],
-			excludes: [],
+			excludes: ["Strictness:"],
+		},
+		{
+			name: "strict adds its note and limits preferences to tightening",
+			trusted: [],
+			extraPolicy: "",
+			preferences: ["Commits do not need the developer."],
+			strictness: "strict",
+			contains: ["Strictness: strict.", "only where they make your review stricter"],
+			excludes: ["Apply them over the defaults"],
+		},
+		{
+			name: "lenient adds its note",
+			trusted: [],
+			extraPolicy: "",
+			strictness: "lenient",
+			contains: ["Strictness: lenient."],
+			excludes: ["Strictness: strict."],
 		},
 	];
 
 	for (const c of cases) {
 		test(c.name, () => {
-			const prompt = buildSystemPrompt(c.trusted, c.extraPolicy, c.preferences ?? []);
+			const prompt = buildSystemPrompt(c.trusted, c.extraPolicy, c.preferences ?? [], c.strictness ?? "normal");
 			for (const text of c.contains) expect(prompt).toContain(text);
 			for (const text of c.excludes) expect(prompt).not.toContain(text);
 		});

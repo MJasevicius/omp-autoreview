@@ -26,7 +26,7 @@ flowchart TD
 ```
 
 - The classifier sees your messages and the agent's earlier tool calls. By design, it does not see the agent's prose or any tool output, so it judges what the agent does, not what it says. In long sessions your first message and any message with "don't", "never", "must not" or "stop" stay in view after older messages are dropped.
-- Git and `gh` publishing commands are caught in shell commands and in eval code, including argument lists such as `["git", "push"]`. A [remembered preference](#remembering-preferences) can send commits, pushes or `gh` publishing to the classifier instead.
+- Git and `gh` publishing commands are caught in shell commands, in eval code (including argument lists such as `["git", "push"]`) and in the eval `commit` helper. A [remembered preference](#remembering-preferences) can send commits, pushes or `gh` publishing to the classifier instead.
 - The policy blocks destroying work, exfiltration, reading credentials, weakening the agent's own oversight, touching shared or production systems, and running untrusted code. A verdict with `critical` risk is never auto-approved.
 - After 3 denials in a row, the next denial goes to you instead, so the agent can't get stuck retrying.
 - A reply that is not valid JSON is retried once. If the model is unavailable, slow or still unparseable, the status line shows `auto-review DEGRADED` and every prompt falls back to you.
@@ -64,8 +64,9 @@ Uninstall with `omp plugin uninstall omp-autoreview`.
 | `/autoreview memory` | List remembered preferences with their ids |
 | `/autoreview forget <id>` | Remove a remembered preference |
 | `/autoreview retention [days]` | Show or set how many days the audit log keeps |
+| `/autoreview strictness [level]` | Show or set the strictness: `lenient`, `normal` or `strict` |
 
-`/autoreview model` and `/autoreview retention` take effect immediately and are saved in the config file below.
+`/autoreview model`, `/autoreview retention` and `/autoreview strictness` take effect immediately and are saved in the config file below.
 
 Each decision is appended to the audit log (`~/.local/state/omp-autoreview/audit.jsonl`) as one JSON line. A line holds the tool, a 200-character input summary, the outcome, the reason and the latency. When the classifier ran, it also holds the model and its token usage; when its reply could not be parsed, the first 500 characters of the reply. Entries older than 90 days are deleted when a session starts; change that with `/autoreview retention <days>`. `/autoreview usage` adds up what the log still holds, so its totals cover the retention window. The cost is omp's estimate at list prices, so subscription logins are not billed that amount.
 
@@ -73,11 +74,23 @@ Each decision is appended to the audit log (`~/.local/state/omp-autoreview/audit
 tail -f ~/.local/state/omp-autoreview/audit.jsonl | jq -c '{toolName, outcome: .outcome.action, why: (.outcome.verdict.reason // .outcome.why // .outcome.error)}'
 ```
 
+### Strictness
+
+The classifier labels each call with a risk and with how clearly you asked for it. The strictness decides which "allow" verdicts are approved without you; the rest show the normal dialog. It never turns a deny into an approval.
+
+| Level | Approved without you | Also differs |
+|---|---|---|
+| `lenient` | Work that serves your request, up to high risk | Commits go to the classifier instead of always asking |
+| `normal` (default) | Work that serves your request up to medium risk; high risk only when you asked for it | |
+| `strict` | Low risk, or medium risk you asked for | Installs, network uploads, `docker`/`kubectl`/cloud CLIs, destructive git and file writes outside the working directory always ask; remembered preferences cannot relax anything |
+
+The status line shows the level when it is not `normal`.
+
 ## Remembering preferences
 
 Tell the agent what auto-review should do differently, for example "don't ask me before commits" or "always ask me before kubectl". The agent records it with the `autoreview_memory` tool, and a dialog shows you the exact text to confirm before anything is saved or removed. Preferences are added to the classifier's policy from the next review, in every session.
 
-- A preference can also send commits, pushes or `gh` publishing to the classifier instead of always asking you. The confirmation lists which.
+- A preference can also send commits, pushes or `gh` publishing to the classifier instead of always asking you. The confirmation lists which. This has no effect in `strict`.
 - omp's own prompt rules, human-only tools and protected paths stay with you whatever a preference says. If omp's config has a `bash.patterns` prompt rule for `git commit`, remove it too.
 - Only the main agent of an interactive session can change preferences. Subagents can only list them.
 - `/autoreview memory` lists them and `/autoreview forget <id>` removes one without asking the agent.
@@ -91,6 +104,7 @@ Optional. Config is read from `~/.omp/agent/autoreview.json`, or from the path i
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `true` | Answer prompts from the start of each session; `/autoreview on/off` still toggles the current session |
+| `strictness` | `normal` | `lenient`, `normal` or `strict`; `/autoreview strictness` writes it |
 | `model` | `anthropic/claude-sonnet-5` | Classifier model, in any `provider/id` that omp can resolve; `/autoreview model` writes it |
 | `timeoutMs` | `15000` | Review time limit; after that the prompt goes to you |
 | `maxConsecutiveDenials` | `3` | Denials in a row before escalating to you |

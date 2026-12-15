@@ -1,31 +1,55 @@
-import { type ApprovalRequest, type RuleId, route } from "./route";
-import { type Verdict, VerdictError } from "./verdict";
+import type { Strictness } from "./config";
+import { type ApprovalRequest, type RuleId, route, strictRule } from "./route";
+import { type Authorization, type Risk, type Verdict, VerdictError } from "./verdict";
 
 export interface GateConfig {
 	humanOnlyTools: string[];
 	protectedPaths: string[];
 	maxConsecutiveDenials: number;
 	relaxed: RuleId[];
+	strictness: Strictness;
+	cwd: string;
 }
 
 export interface GateState {
 	consecutiveDenials: number;
 }
 
+export type AskCause = "classifier" | "repeated denials" | "strictness";
+
 export type Outcome =
 	| { action: "human"; why: string }
 	| { action: "approve"; verdict: Verdict }
 	| { action: "deny"; verdict: Verdict }
-	| { action: "ask"; verdict: Verdict; escalated: boolean }
+	| { action: "ask"; verdict: Verdict; cause: AskCause }
 	| { action: "degraded"; error: string; reply?: string };
 
 export type Review = (request: ApprovalRequest) => Promise<Verdict>;
 
+const ANY: readonly Authorization[] = ["explicit", "implied", "none"];
+const SERVING: readonly Authorization[] = ["explicit", "implied"];
+const EXPLICIT: readonly Authorization[] = ["explicit"];
+
+export const AUTO_APPROVE: Record<Strictness, Record<Risk, readonly Authorization[]>> = {
+	lenient: { low: ANY, medium: SERVING, high: SERVING, critical: [] },
+	normal: { low: ANY, medium: SERVING, high: EXPLICIT, critical: [] },
+	strict: { low: ANY, medium: EXPLICIT, high: [], critical: [] },
+};
+
+function effectiveRelaxed(config: GateConfig): RuleId[] {
+	if (config.strictness === "strict") return [];
+	return config.strictness === "lenient" ? [...config.relaxed, "git-commit"] : config.relaxed;
+}
+
 export async function decide(request: ApprovalRequest, config: GateConfig, state: GateState, review: Review, home?: string): Promise<Outcome> {
 	const routed = route(request, config.humanOnlyTools, config.protectedPaths, home);
 	if (routed.kind === "human") {
-		const relaxed = routed.rules.length > 0 && routed.rules.every(rule => config.relaxed.includes(rule));
-		if (!relaxed) return { action: "human", why: routed.why };
+		const relaxed = effectiveRelaxed(config);
+		if (routed.rules.length === 0 || !routed.rules.every(rule => relaxed.includes(rule))) return { action: "human", why: routed.why };
+	}
+	if (config.strictness === "strict") {
+		const why = strictRule(request, config.cwd, home);
+		if (why) return { action: "human", why };
 	}
 	let verdict: Verdict;
 	try {
@@ -37,15 +61,16 @@ export async function decide(request: ApprovalRequest, config: GateConfig, state
 	switch (verdict.decision) {
 		case "allow":
 			state.consecutiveDenials = 0;
+			if (!AUTO_APPROVE[config.strictness][verdict.risk].includes(verdict.authorization)) return { action: "ask", verdict, cause: "strictness" };
 			return { action: "approve", verdict };
 		case "ask":
 			state.consecutiveDenials = 0;
-			return { action: "ask", verdict, escalated: false };
+			return { action: "ask", verdict, cause: "classifier" };
 		case "deny":
 			state.consecutiveDenials += 1;
 			if (state.consecutiveDenials >= config.maxConsecutiveDenials) {
 				state.consecutiveDenials = 0;
-				return { action: "ask", verdict, escalated: true };
+				return { action: "ask", verdict, cause: "repeated denials" };
 			}
 			return { action: "deny", verdict };
 	}

@@ -24,6 +24,7 @@ export interface MemoryParams {
 export interface MemoryDeps {
 	path: string;
 	canChange: boolean;
+	relaxActive: boolean;
 	confirm: (title: string, message: string) => Promise<boolean>;
 	now: () => Date;
 }
@@ -78,14 +79,15 @@ export function relaxedRules(entries: MemoryEntry[]): RuleId[] {
 	return [...new Set(entries.flatMap(entry => entry.relax))];
 }
 
-export function describeEntry(entry: MemoryEntry): string {
-	const relax = entry.relax.length > 0 ? ` [reviewed instead of always asking: ${entry.relax.map(rule => RULE_LABELS[rule]).join(", ")}]` : "";
-	return `#${entry.id} ${entry.text}${relax}`;
+export function describeEntry(entry: MemoryEntry, relaxActive: boolean): string {
+	if (entry.relax.length === 0) return `#${entry.id} ${entry.text}`;
+	const state = relaxActive ? "" : ", inactive in strict mode";
+	return `#${entry.id} ${entry.text} [reviewed instead of always asking: ${entry.relax.map(rule => RULE_LABELS[rule]).join(", ")}${state}]`;
 }
 
-export function describeMemory(entries: MemoryEntry[]): string {
+export function describeMemory(entries: MemoryEntry[], relaxActive: boolean): string {
 	if (entries.length === 0) return "auto-review memory is empty";
-	return ["auto-review memory", ...entries.map(describeEntry)].join("\n");
+	return ["auto-review memory", ...entries.map(entry => describeEntry(entry, relaxActive))].join("\n");
 }
 
 export function removeEntry(path: string, id: number): string {
@@ -107,18 +109,20 @@ async function add(params: MemoryParams, entries: MemoryEntry[], deps: MemoryDep
 		relax: [...new Set(params.relax ?? [])],
 		added: deps.now().toISOString(),
 	};
-	if (!(await deps.confirm("Auto-review memory: add", `Remember for every future review?\n\n${describeEntry(entry)}`))) {
+	if (!(await deps.confirm("Auto-review memory: add", `Remember for every future review?\n\n${describeEntry(entry, deps.relaxActive)}`))) {
 		return "The user declined; nothing saved.";
 	}
 	const error = saveMemory(deps.path, [...entries, entry]);
-	return error ? `Nothing saved: ${error}` : `Saved as #${entry.id}. It applies from the next review.`;
+	if (error) return `Nothing saved: ${error}`;
+	const inactive = !deps.relaxActive && entry.relax.length > 0 ? " Its relax flags have no effect while strictness is strict." : "";
+	return `Saved as #${entry.id}. It applies from the next review.${inactive}`;
 }
 
 async function remove(params: MemoryParams, entries: MemoryEntry[], deps: MemoryDeps): Promise<string> {
 	if (params.id === undefined) return "Nothing removed: id is required.";
 	const entry = entries.find(item => item.id === params.id);
 	if (!entry) return `No memory entry #${params.id}.`;
-	if (!(await deps.confirm("Auto-review memory: remove", `Forget this preference?\n\n${describeEntry(entry)}`))) {
+	if (!(await deps.confirm("Auto-review memory: remove", `Forget this preference?\n\n${describeEntry(entry, deps.relaxActive)}`))) {
 		return "The user declined; nothing removed.";
 	}
 	const error = saveMemory(deps.path, entries.filter(item => item.id !== entry.id));
@@ -128,7 +132,7 @@ async function remove(params: MemoryParams, entries: MemoryEntry[], deps: Memory
 export async function runMemoryAction(params: MemoryParams, deps: MemoryDeps): Promise<string> {
 	const loaded = loadMemory(deps.path);
 	if (loaded.error) return loaded.error;
-	if (params.action === "list") return describeMemory(loaded.entries);
+	if (params.action === "list") return describeMemory(loaded.entries, deps.relaxActive);
 	if (!deps.canChange) return "Memory can only be changed from the main agent of an interactive session.";
 	return params.action === "add" ? add(params, loaded.entries, deps) : remove(params, loaded.entries, deps);
 }

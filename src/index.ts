@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { pruneAudit, summarize, writeAudit } from "./audit";
 import { completeSubcommand } from "./command";
-import { CONFIG_PATH, type Config, isPositiveInteger, loadConfig, MEMORY_PATH, saveSetting } from "./config";
+import { CONFIG_PATH, type Config, isPositiveInteger, isStrictness, loadConfig, MEMORY_PATH, STRICTNESS_LEVELS, saveSetting } from "./config";
 import { decide, type GateState, type Outcome } from "./gate";
 import { describeMemory, loadMemory, type MemoryParams, relaxedRules, removeEntry, runMemoryAction } from "./memory";
 import { review } from "./review";
@@ -9,7 +9,7 @@ import { RELAXABLE_RULES } from "./route";
 import { formatUsageReport, loadUsageReport, type ReviewUsage, sumUsage } from "./usage";
 
 const STATUS_KEY = "autoreview";
-const COMMAND_USAGE = "usage: /autoreview on | off | status | model [provider/id] | usage | memory | forget <id> | retention [days]";
+const COMMAND_USAGE = "usage: /autoreview on | off | status | model [provider/id] | usage | memory | forget <id> | retention [days] | strictness [level]";
 const MAX_TRACKED_INPUTS = 500;
 
 interface ApprovalEvent {
@@ -20,6 +20,12 @@ interface ApprovalEvent {
 	reason?: string;
 	answerable: boolean;
 	signal?: AbortSignal;
+	prompt?: { full: string };
+}
+
+interface RecordedCall {
+	toolName: string;
+	input: unknown;
 }
 
 function modelName(model: { provider: string; id: string }): string {
@@ -36,11 +42,18 @@ export const createExtension = (paths: Paths) => (pi: ExtensionAPI) => {
 	let enabled = config.enabled;
 	let degraded = false;
 	const state: GateState = { consecutiveDenials: 0 };
-	const inputs = new Map<string, unknown>();
+	const calls = new Map<string, RecordedCall>();
 
 	function showStatus(ctx: ExtensionContext): void {
-		const text = !enabled ? "auto-review OFF" : degraded ? "auto-review DEGRADED" : `auto-review ✓ ${config.model.split("/").pop()}`;
+		const level = config.strictness === "normal" ? "" : ` · ${config.strictness}`;
+		const text = !enabled ? "auto-review OFF" : degraded ? "auto-review DEGRADED" : `auto-review ✓ ${config.model.split("/").pop()}${level}`;
 		ctx.ui.setStatus(STATUS_KEY, text);
+	}
+
+	function approvalInput(event: ApprovalEvent): unknown {
+		const recorded = calls.get(event.toolCallId);
+		if (recorded?.toolName === event.toolName) return recorded.input;
+		return event.prompt ? { approvalPrompt: event.prompt.full } : undefined;
 	}
 
 	function prune(ctx: ExtensionContext): number {
@@ -67,12 +80,14 @@ export const createExtension = (paths: Paths) => (pi: ExtensionAPI) => {
 					{ deliverAs: "aside" },
 				);
 				return;
-			case "ask":
+			case "ask": {
+				const cause = outcome.cause === "classifier" ? "" : ` (${outcome.cause === "strictness" ? `over the ${config.strictness} limit` : outcome.cause})`;
 				ctx.ui.notify(
-					`auto-review${outcome.escalated ? " (repeated denials)" : ""}: ${outcome.verdict.risk} risk, your call: ${outcome.verdict.reason}`,
+					`auto-review${cause}: ${outcome.verdict.risk} risk, ${outcome.verdict.authorization} authorization, your call: ${outcome.verdict.reason}`,
 					"warning",
 				);
 				return;
+			}
 			case "degraded":
 				ctx.ui.notify(`auto-review DEGRADED, asking you instead: ${outcome.error}`, "warning");
 				return;
@@ -93,12 +108,12 @@ export const createExtension = (paths: Paths) => (pi: ExtensionAPI) => {
 	});
 
 	pi.on("tool_call", async event => {
-		if (inputs.size >= MAX_TRACKED_INPUTS) inputs.delete(inputs.keys().next().value as string);
-		inputs.set(event.toolCallId, event.input);
+		if (calls.size >= MAX_TRACKED_INPUTS) calls.delete(calls.keys().next().value as string);
+		calls.set(event.toolCallId, { toolName: event.toolName, input: event.input });
 	});
 
 	pi.on("tool_approval_resolved", async event => {
-		inputs.delete(event.toolCallId);
+		calls.delete(event.toolCallId);
 	});
 
 	async function chooseModel(ctx: ExtensionContext, spec: string): Promise<void> {
@@ -139,6 +154,22 @@ export const createExtension = (paths: Paths) => (pi: ExtensionAPI) => {
 		ctx.ui.notify(`auto-review audit retention ${days} days, ${saved}; removed ${removed} older entries`, saveError ? "warning" : "info");
 	}
 
+	function setStrictness(ctx: ExtensionContext, arg: string): void {
+		if (!arg) {
+			ctx.ui.notify(`auto-review strictness: ${config.strictness}`, "info");
+			return;
+		}
+		if (!isStrictness(arg)) {
+			ctx.ui.notify(`usage: /autoreview strictness ${STRICTNESS_LEVELS.join(" | ")}`, "warning");
+			return;
+		}
+		config = { ...config, strictness: arg };
+		showStatus(ctx);
+		const saveError = saveSetting("strictness", arg, paths.config);
+		if (saveError) ctx.ui.notify(`auto-review strictness ${arg} for this session only; saving failed: ${saveError}`, "warning");
+		else ctx.ui.notify(`auto-review strictness ${arg}, saved to ${paths.config}`, "info");
+	}
+
 	function forget(ctx: ExtensionContext, arg: string): void {
 		const id = Number(arg.replace(/^#/, ""));
 		if (!isPositiveInteger(id)) {
@@ -160,13 +191,13 @@ export const createExtension = (paths: Paths) => (pi: ExtensionAPI) => {
 		if (!enabled || !event.answerable) return;
 		const active = config;
 		const memory = loadMemory(paths.memory).entries;
-		const request = { toolName: event.toolName, reason: event.reason, input: inputs.get(event.toolCallId) };
+		const request = { toolName: event.toolName, reason: event.reason, input: approvalInput(event) };
 		const deadline = AbortSignal.timeout(active.timeoutMs);
 		const signal = event.signal ? AbortSignal.any([event.signal, deadline]) : deadline;
 		const started = Date.now();
 		let usage: ReviewUsage | undefined;
 		const preferences = memory.map(entry => entry.text);
-		const outcome = await decide(request, { ...active, relaxed: relaxedRules(memory) }, state, req =>
+		const outcome = await decide(request, { ...active, relaxed: relaxedRules(memory), cwd: ctx.cwd }, state, req =>
 			review(
 				ctx,
 				active,
@@ -192,6 +223,7 @@ export const createExtension = (paths: Paths) => (pi: ExtensionAPI) => {
 			toolName: event.toolName,
 			summary: summarize(request.input),
 			outcome: answered ? { action: "human", why: "answered before the review finished" } : outcome,
+			strictness: active.strictness,
 			ms: Date.now() - started,
 			...(usage ? { model: active.model, usage } : {}),
 		});
@@ -218,6 +250,7 @@ export const createExtension = (paths: Paths) => (pi: ExtensionAPI) => {
 			const text = await runMemoryAction(params, {
 				path: paths.memory,
 				canChange: hasUI && ctx.agent.kind === "main",
+				relaxActive: config.strictness !== "strict",
 				confirm: (title, message) => ui.confirm(title, message),
 				now: () => new Date(),
 			});
@@ -226,21 +259,22 @@ export const createExtension = (paths: Paths) => (pi: ExtensionAPI) => {
 	});
 
 	pi.registerCommand("autoreview", {
-		description: "Auto-review of tool approvals: on | off | status | model [provider/id] | usage | memory | forget <id> | retention [days]",
+		description: "Auto-review of tool approvals: on | off | status | model [provider/id] | usage | memory | forget <id> | retention [days] | strictness [level]",
 		getArgumentCompletions: completeSubcommand,
 		handler: async (args, ctx) => {
 			const [sub = "", ...rest] = args.trim().split(/\s+/);
 			const arg = rest.join(" ");
 			if (sub === "model") return chooseModel(ctx, arg);
 			if (sub === "usage") return showUsage(ctx);
-			if (sub === "memory") return ctx.ui.notify(describeMemory(loadMemory(paths.memory).entries), "info");
+			if (sub === "memory") return ctx.ui.notify(describeMemory(loadMemory(paths.memory).entries, config.strictness !== "strict"), "info");
 			if (sub === "forget") return forget(ctx, arg);
 			if (sub === "retention") return setRetention(ctx, arg);
+			if (sub === "strictness") return setStrictness(ctx, arg);
 			if (sub === "on" || sub === "off") enabled = sub === "on";
 			else if (sub !== "" && sub !== "status") return ctx.ui.notify(COMMAND_USAGE, "warning");
 			showStatus(ctx);
 			ctx.ui.notify(
-				`auto-review ${enabled ? "on" : "off"}${degraded ? " (DEGRADED)" : ""}; model ${config.model}; timeout ${config.timeoutMs} ms; audit ${config.auditPath} (kept ${config.auditRetentionDays} days); memory ${loadMemory(paths.memory).entries.length} entries`,
+				`auto-review ${enabled ? "on" : "off"}${degraded ? " (DEGRADED)" : ""}; strictness ${config.strictness}; model ${config.model}; timeout ${config.timeoutMs} ms; audit ${config.auditPath} (kept ${config.auditRetentionDays} days); memory ${loadMemory(paths.memory).entries.length} entries`,
 				"info",
 			);
 		},

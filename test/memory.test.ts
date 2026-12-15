@@ -29,6 +29,7 @@ describe("runMemoryAction", () => {
 		existing?: string;
 		params: MemoryParams;
 		canChange?: boolean;
+		relaxActive?: boolean;
 		answer?: boolean;
 		wantText: string;
 		wantFile?: string;
@@ -36,6 +37,16 @@ describe("runMemoryAction", () => {
 	}> = [
 		{ name: "list with no file", params: { action: "list" }, wantText: "auto-review memory is empty", wantConfirms: 0 },
 		{ name: "list shows ids and relaxed rules", existing: file([commits]), params: { action: "list" }, wantText: "#1 Commits do not need the developer. [reviewed instead of always asking: git commits]", wantConfirms: 0 },
+		{ name: "list marks relax flags inactive in strict mode", existing: file([commits]), params: { action: "list" }, relaxActive: false, wantText: "git commits, inactive in strict mode]", wantConfirms: 0 },
+		{
+			name: "add in strict mode says relax flags have no effect",
+			params: { action: "add", text: "Commits are fine.", relax: ["git-commit"] },
+			relaxActive: false,
+			answer: true,
+			wantText: "Its relax flags have no effect while strictness is strict.",
+			wantFile: file([{ id: 1, text: "Commits are fine.", relax: ["git-commit"], added: NOW.toISOString() }]),
+			wantConfirms: 1,
+		},
 		{
 			name: "confirmed add creates the file",
 			params: { action: "add", text: "  Always ask before kubectl.  " },
@@ -73,6 +84,7 @@ describe("runMemoryAction", () => {
 			const text = await runMemoryAction(c.params, {
 				path,
 				canChange: c.canChange ?? true,
+				relaxActive: c.relaxActive ?? true,
 				confirm: async () => {
 					confirms += 1;
 					return c.answer ?? false;

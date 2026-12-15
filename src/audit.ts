@@ -1,5 +1,6 @@
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import type { Strictness } from "./config";
 import type { Outcome } from "./gate";
 import type { ReviewUsage } from "./usage";
 
@@ -8,6 +9,7 @@ export interface AuditRecord {
 	toolName: string;
 	summary: string;
 	outcome: Outcome;
+	strictness: Strictness;
 	ms: number;
 	model?: string;
 	usage?: ReviewUsage;

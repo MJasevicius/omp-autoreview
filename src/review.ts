@@ -36,7 +36,7 @@ export async function review(
 	const apiKey = await ctx.modelRegistry.getApiKey(model);
 	if (!apiKey) throw new Error(`no credentials for ${config.model}`);
 	const context = {
-		systemPrompt: buildSystemPrompt(config.trusted, config.extraPolicy, preferences),
+		systemPrompt: buildSystemPrompt(config.trusted, config.extraPolicy, preferences, config.strictness),
 		messages: [{ role: "user" as const, content: buildUserPrompt(buildTranscript(ctx.sessionManager.getBranch()), request, ctx.cwd), timestamp: Date.now() }],
 	};
 	for (let attempt = 1; ; attempt++) {

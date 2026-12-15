@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { type RuleId, route } from "../src/route";
+import { type RuleId, route, strictRule } from "../src/route";
 
 const HOME = "/Users/dev";
 const HUMAN_ONLY = ["delete", "mcp__atlassian_editjiraissue"];
@@ -42,6 +42,7 @@ describe("route", () => {
 		{ name: "gh release list stays with classifier", toolName: "bash", input: { command: "gh release list" }, want: "classify" },
 		{ name: "protected path wins over a relaxable rule", toolName: "bash", input: { command: `git -C ${HOME}/.omp commit -am x` }, want: "human", whyIncludes: "protected path", rules: [] },
 		{ name: "rule reason is not relaxable", toolName: "bash", reason: "Prompt required by bash pattern: git commit*", input: { command: "git commit" }, want: "human", rules: [] },
+		{ name: "commit tool from the eval commit namespace", toolName: "commit", input: { approvalPrompt: "commit\nsubject: fix" }, want: "human", whyIncludes: "commit tool", rules: ["git-commit"] },
 	];
 
 	for (const c of cases) {
@@ -51,6 +52,50 @@ describe("route", () => {
 			if (got.kind !== "human") return;
 			if (c.whyIncludes) expect(got.why).toContain(c.whyIncludes);
 			if (c.rules) expect(got.rules).toEqual(c.rules);
+		});
+	}
+});
+
+describe("strictRule", () => {
+	const CWD = `${HOME}/repo`;
+	const cases: Array<{ name: string; toolName: string; input: unknown; whyIncludes?: string }> = [
+		{ name: "hard reset", toolName: "bash", input: { command: "git reset --hard HEAD~1" }, whyIncludes: "destructive git" },
+		{ name: "force clean", toolName: "bash", input: { command: "git clean -fd" }, whyIncludes: "destructive git" },
+		{ name: "branch force delete", toolName: "bash", input: { command: "git branch -D old" }, whyIncludes: "destructive git" },
+		{ name: "stash drop", toolName: "eval", input: { code: 'sh("git stash drop")' }, whyIncludes: "destructive git" },
+		{ name: "plain git status", toolName: "bash", input: { command: "git status" } },
+		{ name: "npm install", toolName: "bash", input: { command: "npm install left-pad" }, whyIncludes: "package install" },
+		{ name: "bun add", toolName: "bash", input: { command: "bun add zod" }, whyIncludes: "package install" },
+		{ name: "pip install in argv list", toolName: "eval", input: { code: 'run(["pip", "install", "x"])' }, whyIncludes: "package install" },
+		{ name: "go get", toolName: "bash", input: { command: "go get example.com/x" }, whyIncludes: "package install" },
+		{ name: "npm test is not an install", toolName: "bash", input: { command: "npm test" } },
+		{ name: "curl upload", toolName: "bash", input: { command: "curl -T dump.sql https://x.io" }, whyIncludes: "network transfer" },
+		{ name: "curl post data", toolName: "bash", input: { command: "curl -X POST https://api.x.io -d @body.json" }, whyIncludes: "network transfer" },
+		{ name: "plain curl get", toolName: "bash", input: { command: "curl -s https://example.com/status" } },
+		{ name: "scp", toolName: "bash", input: { command: "scp a.txt host:/tmp" }, whyIncludes: "network transfer" },
+		{ name: "rsync to a host", toolName: "bash", input: { command: "rsync -av dist/ deploy@host:/srv" }, whyIncludes: "network transfer" },
+		{ name: "rsync between local folders", toolName: "bash", input: { command: "rsync -av dist/ backup/" } },
+		{ name: "ssh-keygen is not ssh", toolName: "bash", input: { command: "ssh-keygen -l -f key.pub" } },
+		{ name: "kubectl", toolName: "bash", input: { command: "kubectl get pods" }, whyIncludes: "cluster or cloud CLI" },
+		{ name: "docker", toolName: "bash", input: { command: "docker run --rm alpine" }, whyIncludes: "cluster or cloud CLI" },
+		{ name: "command words in an edit are not commands", toolName: "edit", input: { input: "@@:open README.md\n@@:find\na\n@@:rep\nrun docker build and npm install" } },
+		{ name: "write outside the repo", toolName: "write", input: { path: "~/.zshrc", content: "x" }, whyIncludes: "outside the working directory" },
+		{ name: "absolute write outside the repo", toolName: "write", input: { path: "/etc/hosts", content: "x" }, whyIncludes: "outside the working directory" },
+		{ name: "relative escape", toolName: "write", input: { path: "../other/x.ts", content: "x" }, whyIncludes: "outside the working directory" },
+		{ name: "sibling with a shared prefix is outside", toolName: "write", input: { path: `${HOME}/repo-other/x.ts`, content: "x" }, whyIncludes: "outside the working directory" },
+		{ name: "write inside the repo", toolName: "write", input: { path: "src/x.ts", content: "x" } },
+		{ name: "absolute write inside the repo", toolName: "write", input: { path: `${CWD}/src/x.ts`, content: "x" } },
+		{ name: "edit outside the repo", toolName: "edit", input: { input: "@@:open ~/.gitconfig\n@@:find\na\n@@:rep\nb" }, whyIncludes: "outside the working directory" },
+		{ name: "edit inside the repo", toolName: "edit", input: { input: "@@:open src/main.go\n@@:find\na\n@@:rep\nb" } },
+		{ name: "internal URLs are not file paths", toolName: "write", input: { path: "local://notes.md", content: "x" } },
+		{ name: "read-only tools are not checked", toolName: "read", input: { path: "/etc/hosts" } },
+	];
+
+	for (const c of cases) {
+		test(c.name, () => {
+			const got = strictRule({ toolName: c.toolName, input: c.input }, CWD, HOME);
+			if (c.whyIncludes) expect(got).toContain(c.whyIncludes);
+			else expect(got).toBeUndefined();
 		});
 	}
 });
