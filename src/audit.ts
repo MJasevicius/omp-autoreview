@@ -1,6 +1,7 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Outcome } from "./gate";
+import type { ReviewUsage } from "./usage";
 
 export interface AuditRecord {
 	sessionId: string;
@@ -8,6 +9,8 @@ export interface AuditRecord {
 	summary: string;
 	outcome: Outcome;
 	ms: number;
+	model?: string;
+	usage?: ReviewUsage;
 }
 
 const SUMMARY_CHARS = 200;

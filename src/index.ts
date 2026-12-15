@@ -1,10 +1,12 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { summarize, writeAudit } from "./audit";
-import { type Config, loadConfig } from "./config";
+import { CONFIG_PATH, type Config, loadConfig, saveModel } from "./config";
 import { decide, type GateState, type Outcome } from "./gate";
 import { review } from "./review";
+import { formatUsageReport, loadUsageReport, type ReviewUsage } from "./usage";
 
 const STATUS_KEY = "autoreview";
+const COMMAND_USAGE = "usage: /autoreview on | off | status | model [provider/id] | usage";
 const MAX_TRACKED_INPUTS = 500;
 
 interface ApprovalEvent {
@@ -15,6 +17,10 @@ interface ApprovalEvent {
 	reason?: string;
 	answerable: boolean;
 	signal?: AbortSignal;
+}
+
+function modelName(model: { provider: string; id: string }): string {
+	return `${model.provider}/${model.id}`;
 }
 
 export default function autoreview(pi: ExtensionAPI) {
@@ -77,35 +83,76 @@ export default function autoreview(pi: ExtensionAPI) {
 		inputs.delete(event.toolCallId);
 	});
 
+	async function chooseModel(ctx: ExtensionContext, spec: string): Promise<void> {
+		const options = spec || !ctx.hasUI ? [] : ctx.models.list().map(modelName).sort();
+		const picked = spec || (options.length > 0 ? await ctx.ui.select(`Classifier model (now ${config.model})`, options) : undefined);
+		if (!picked) {
+			ctx.ui.notify(`auto-review model: ${config.model}`, "info");
+			return;
+		}
+		const model = ctx.models.resolve(picked);
+		if (!model) {
+			ctx.ui.notify(`auto-review: no available model matches ${picked}`, "warning");
+			return;
+		}
+		const name = modelName(model);
+		config = { ...config, model: name };
+		degraded = false;
+		showStatus(ctx);
+		const saveError = saveModel(name);
+		if (saveError) ctx.ui.notify(`auto-review model ${name} for this session only; saving failed: ${saveError}`, "warning");
+		else ctx.ui.notify(`auto-review model ${name}, saved to ${CONFIG_PATH}`, "info");
+	}
+
+	function showUsage(ctx: ExtensionContext): void {
+		try {
+			ctx.ui.notify(formatUsageReport(loadUsageReport(config.auditPath, ctx.sessionManager.getSessionId())), "info");
+		} catch (error) {
+			ctx.ui.notify(`auto-review usage: cannot read ${config.auditPath}: ${(error as Error).message}`, "warning");
+		}
+	}
+
 	pi.on("tool_approval_requested", async (event: ApprovalEvent, ctx) => {
 		if (!enabled || !event.answerable) return;
+		const active = config;
 		const request = { toolName: event.toolName, reason: event.reason, input: inputs.get(event.toolCallId) };
-		const deadline = AbortSignal.timeout(config.timeoutMs);
+		const deadline = AbortSignal.timeout(active.timeoutMs);
 		const signal = event.signal ? AbortSignal.any([event.signal, deadline]) : deadline;
 		const started = Date.now();
-		const outcome = await decide(request, config, state, req => review(ctx, config, req, signal));
-		if (event.signal?.aborted) return;
-		const wasDegraded = degraded;
-		if (outcome.action === "degraded") degraded = true;
-		else if (outcome.action !== "human") degraded = false;
-		if (wasDegraded !== degraded) showStatus(ctx);
-		apply(ctx, event, outcome);
-		const auditError = writeAudit(config.auditPath, {
+		let usage: ReviewUsage | undefined;
+		const outcome = await decide(request, active, state, req =>
+			review(ctx, active, req, signal, reply => {
+				usage = reply;
+			}),
+		);
+		const answered = event.signal?.aborted === true;
+		if (answered && !usage) return;
+		if (!answered) {
+			const wasDegraded = degraded;
+			if (outcome.action === "degraded") degraded = true;
+			else if (outcome.action !== "human") degraded = false;
+			if (wasDegraded !== degraded) showStatus(ctx);
+			apply(ctx, event, outcome);
+		}
+		const auditError = writeAudit(active.auditPath, {
 			sessionId: event.sessionId,
 			toolName: event.toolName,
 			summary: summarize(request.input),
-			outcome,
+			outcome: answered ? { action: "human", why: "answered before the review finished" } : outcome,
 			ms: Date.now() - started,
+			...(usage ? { model: active.model, usage } : {}),
 		});
 		if (auditError) ctx.ui.notify(`auto-review audit write failed: ${auditError}`, "warning");
 	});
 
 	pi.registerCommand("autoreview", {
-		description: "Auto-review of tool approvals: on | off | status",
+		description: "Auto-review of tool approvals: on | off | status | model [provider/id] | usage",
 		handler: async (args, ctx) => {
-			const arg = args.trim();
-			if (arg === "on" || arg === "off") enabled = arg === "on";
-			else if (arg !== "" && arg !== "status") return ctx.ui.notify("usage: /autoreview on | off | status", "warning");
+			const [sub = "", ...rest] = args.trim().split(/\s+/);
+			if (sub === "model") return chooseModel(ctx, rest.join(" "));
+			if (sub === "usage") return showUsage(ctx);
+			if (sub === "on" || sub === "off") enabled = sub === "on";
+			else if (sub !== "" && sub !== "status") return ctx.ui.notify(COMMAND_USAGE, "warning");
 			showStatus(ctx);
 			ctx.ui.notify(
 				`auto-review ${enabled ? "on" : "off"}${degraded ? " (DEGRADED)" : ""}; model ${config.model}; timeout ${config.timeoutMs} ms; audit ${config.auditPath}`,

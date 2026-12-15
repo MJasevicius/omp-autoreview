@@ -4,6 +4,7 @@ import type { Config } from "./config";
 import { buildSystemPrompt } from "./policy";
 import type { ApprovalRequest } from "./route";
 import { buildTranscript, clip } from "./transcript";
+import { fromReply, type ReviewUsage } from "./usage";
 import { parseVerdict, type Verdict } from "./verdict";
 
 const ACTION_STRING_CHARS = 4_000;
@@ -21,7 +22,13 @@ export function buildUserPrompt(transcript: string, request: ApprovalRequest, cw
 	return `<transcript>\n${transcript || "(empty)"}\n</transcript>\n\n<action>\n${action}\n</action>\n\nDecide for <action> only.`;
 }
 
-export async function review(ctx: ExtensionContext, config: Config, request: ApprovalRequest, signal: AbortSignal): Promise<Verdict> {
+export async function review(
+	ctx: ExtensionContext,
+	config: Config,
+	request: ApprovalRequest,
+	signal: AbortSignal,
+	onUsage: (usage: ReviewUsage) => void,
+): Promise<Verdict> {
 	const model = ctx.models.resolve(config.model);
 	if (!model) throw new Error(`classifier model ${config.model} is not available`);
 	const apiKey = await ctx.modelRegistry.getApiKey(model);
@@ -35,6 +42,8 @@ export async function review(ctx: ExtensionContext, config: Config, request: App
 		},
 		{ apiKey, maxTokens: MAX_OUTPUT_TOKENS, disableReasoning: true, signal },
 	);
+	const usage = reply.usage ? fromReply(reply.usage) : undefined;
+	if (usage) onUsage(usage);
 	if (signal.aborted) throw new Error(`classifier timed out after ${config.timeoutMs} ms`);
 	if (reply.stopReason === "error" || reply.stopReason === "aborted") {
 		throw new Error(`classifier request failed: ${reply.errorMessage ?? reply.stopReason}`);

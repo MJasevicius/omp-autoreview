@@ -28,7 +28,7 @@ flowchart TD
 omp install github:MJasevicius/omp-autoreview
 ```
 
-Pin a release with `github:MJasevicius/omp-autoreview#v0.1.0`. Start a new omp session afterwards.
+That is all you need. Pin a release with `github:MJasevicius/omp-autoreview#v0.2.0`. Start a new omp session afterwards, and update later with `omp plugin upgrade omp-autoreview`.
 
 Requirements:
 
@@ -47,8 +47,13 @@ Uninstall with `omp plugin uninstall omp-autoreview`.
 | `/autoreview status` | Show state, model, timeout and audit path |
 | `/autoreview off` | Stop answering prompts for this session |
 | `/autoreview on` | Resume |
+| `/autoreview model` | Pick the classifier model from the models you are logged in to |
+| `/autoreview model <provider/id>` | Set it directly, e.g. `/autoreview model openai/gpt-5.2` |
+| `/autoreview usage` | Classifier tokens and estimated cost: this session, all logged, per model |
 
-Each decision is appended to the audit log (`~/.local/state/omp-autoreview/audit.jsonl`) as one JSON line, with the tool, a 200-character input summary, the outcome, the reason and the latency:
+`/autoreview model` takes effect immediately and is saved as `model` in the config file below.
+
+Each decision is appended to the audit log (`~/.local/state/omp-autoreview/audit.jsonl`) as one JSON line. A line holds the tool, a 200-character input summary, the outcome, the reason and the latency. When the classifier ran, it also holds the model and its token usage. `/autoreview usage` adds these up, so deleting the log resets the totals. The cost is omp's estimate at list prices, so subscription logins are not billed that amount.
 
 ```sh
 tail -f ~/.local/state/omp-autoreview/audit.jsonl | jq -c '{toolName, outcome: .outcome.action, why: (.outcome.verdict.reason // .outcome.why // .outcome.error)}'
@@ -60,7 +65,7 @@ Optional. Config is read from `~/.omp/agent/autoreview.json`, or from the path i
 
 | Key | Default | Meaning |
 |---|---|---|
-| `model` | `anthropic/claude-sonnet-5` | Classifier model, in any `provider/id` that omp can resolve |
+| `model` | `anthropic/claude-sonnet-5` | Classifier model, in any `provider/id` that omp can resolve; `/autoreview model` writes it |
 | `timeoutMs` | `15000` | Review time limit; after that the prompt goes to you |
 | `maxConsecutiveDenials` | `3` | Denials in a row before escalating to you |
 | `humanOnlyTools` | `["delete", "move"]` | Tools that always go to you |
@@ -84,6 +89,8 @@ MCP tools are named `mcp__<server>_<tool>`, after the name the server is mounted
 
 ## Development
 
+Only needed to change the code; users just run `omp install` above.
+
 ```sh
 git clone https://github.com/MJasevicius/omp-autoreview
 cd omp-autoreview
@@ -98,7 +105,8 @@ BUN_BE_BUN=1 omp test test  # or: bun test test
 | `src/gate.ts` | Turns a verdict into approve / deny / ask / degraded |
 | `src/policy.ts` | Classifier system prompt |
 | `src/review.ts`, `src/transcript.ts` | Classifier request and the transcript it sees |
-| `src/config.ts`, `src/audit.ts` | Config loading, audit log |
+| `src/config.ts`, `src/audit.ts` | Config loading and saving, audit log |
+| `src/usage.ts` | Token usage totals for `/autoreview usage` |
 
 ## License
 

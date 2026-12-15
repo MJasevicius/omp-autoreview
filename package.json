@@ -1,6 +1,6 @@
 {
 	"name": "omp-autoreview",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"private": true,
 	"type": "module",
 	"description": "OMP extension: a classifier answers routine tool approval prompts; risky, human-only and failed reviews fall back to the normal dialog.",

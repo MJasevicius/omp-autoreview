@@ -1,6 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 export interface Config {
 	model: string;
@@ -69,6 +69,22 @@ export function mergeConfig(raw: unknown): LoadedConfig {
 		}
 	}
 	return { config, warnings };
+}
+
+export function saveModel(model: string, path = CONFIG_PATH): string | undefined {
+	try {
+		let raw: Record<string, unknown> = {};
+		if (existsSync(path)) {
+			const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return `${path} is not a JSON object`;
+			raw = parsed as Record<string, unknown>;
+		}
+		mkdirSync(dirname(path), { recursive: true });
+		writeFileSync(path, `${JSON.stringify({ ...raw, model }, null, "\t")}\n`);
+		return undefined;
+	} catch (error) {
+		return (error as Error).message;
+	}
 }
 
 export function loadConfig(path = CONFIG_PATH): LoadedConfig {
