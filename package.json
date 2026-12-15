@@ -1,0 +1,19 @@
+{
+	"name": "omp-autoreview",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"description": "OMP extension: a classifier answers routine tool approval prompts; risky, human-only and failed reviews fall back to the normal dialog.",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/MJasevicius/omp-autoreview.git"
+	},
+	"keywords": ["omp", "oh-my-pi", "extension", "approval", "agent-safety"],
+	"omp": {
+		"extensions": ["./src/index.ts"]
+	},
+	"scripts": {
+		"test": "bun test test"
+	}
+}
