@@ -6,9 +6,13 @@ export interface ApprovalRequest {
 	input: unknown;
 }
 
-export type Route = { kind: "human"; why: string } | { kind: "classify" };
+export const RELAXABLE_RULES = ["git-commit", "git-push", "gh-publish"] as const;
+export type RuleId = (typeof RELAXABLE_RULES)[number];
 
-const GIT_PUBLISH = /\bgit\b[^;&|\n]*?\s(commit|push)\b/;
+export type Route = { kind: "human"; why: string; rules: RuleId[] } | { kind: "classify" };
+
+const GIT_PUBLISH = /\bgit\b[^;&|\n]*?[\s"'`,]+(commit|push)\b/g;
+const GH_PUBLISH = /\bgh\b[^;&|\n]*?[\s"'`,]+(pr[\s"'`,]+(?:merge|close)|release[\s"'`,]+(?:create|delete|edit|upload))\b/g;
 const EVAL_COMMIT = /\.commit\s*\(/;
 const DOT_CONFIG_DIR = /(^|[^\w-])\.(claude)(\/|$|[\s"'`;)|&])/;
 
@@ -36,14 +40,24 @@ export function touchesProtectedPath(texts: string[], protectedPaths: string[], 
 	return undefined;
 }
 
+function publishHits(toolName: string, texts: string[]): Map<RuleId, string> {
+	const hits = new Map<RuleId, string>();
+	for (const text of texts) {
+		for (const match of text.matchAll(GIT_PUBLISH)) hits.set(match[1] === "commit" ? "git-commit" : "git-push", `git ${match[1]}`);
+		for (const match of text.matchAll(GH_PUBLISH)) hits.set("gh-publish", `gh ${(match[1] as string).replace(/[\s"'`,]+/g, " ")}`);
+		if (toolName === "eval" && !hits.has("git-commit") && EVAL_COMMIT.test(text)) hits.set("git-commit", "eval commit");
+	}
+	return hits;
+}
+
 export function route(request: ApprovalRequest, humanOnlyTools: string[], protectedPaths: string[], home = homedir()): Route {
-	if (request.reason) return { kind: "human", why: `rule: ${request.reason}` };
-	if (humanOnlyTools.includes(request.toolName)) return { kind: "human", why: `human-only tool ${request.toolName}` };
+	if (request.reason) return { kind: "human", why: `rule: ${request.reason}`, rules: [] };
+	if (humanOnlyTools.includes(request.toolName)) return { kind: "human", why: `human-only tool ${request.toolName}`, rules: [] };
+	if (request.input === undefined) return { kind: "human", why: "no recorded input for this call", rules: [] };
 	const texts = stringLeaves(request.input);
-	const publish = texts.map(text => GIT_PUBLISH.exec(text)).find(match => match !== null);
-	if (publish) return { kind: "human", why: `git ${publish[1]} needs you` };
-	if (request.toolName === "eval" && texts.some(text => EVAL_COMMIT.test(text))) return { kind: "human", why: "eval commit needs you" };
 	const path = touchesProtectedPath(texts, protectedPaths, home);
-	if (path) return { kind: "human", why: `touches protected path ${path}` };
+	if (path) return { kind: "human", why: `touches protected path ${path}`, rules: [] };
+	const hits = publishHits(request.toolName, texts);
+	if (hits.size > 0) return { kind: "human", why: `${[...hits.values()].join(" and ")} needs you`, rules: [...hits.keys()] };
 	return { kind: "classify" };
 }

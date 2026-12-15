@@ -1,10 +1,13 @@
 export interface TranscriptBudget {
+	pinnedChars: number;
 	userChars: number;
 	callChars: number;
 	perEntryChars: number;
 }
 
-export const DEFAULT_BUDGET: TranscriptBudget = { userChars: 8_000, callChars: 4_000, perEntryChars: 1_500 };
+export const DEFAULT_BUDGET: TranscriptBudget = { pinnedChars: 3_000, userChars: 8_000, callChars: 4_000, perEntryChars: 1_500 };
+
+const BOUNDARY = /\b(?:don['’]?t|do not|never|must not|stop)\b/i;
 
 interface Line {
 	order: number;
@@ -68,11 +71,19 @@ function newestWithin(lines: Line[], budget: number): Line[] {
 	return kept;
 }
 
+function pinnedUsers(users: Line[], budget: number): Line[] {
+	const [first, ...rest] = users;
+	if (!first) return [];
+	return [first, ...newestWithin(rest.filter(line => BOUNDARY.test(line.text)), budget - first.text.length)];
+}
+
 export function buildTranscript(entries: unknown[], budget: TranscriptBudget = DEFAULT_BUDGET): string {
 	const lines = extractLines(entries, budget.perEntryChars);
 	const users = lines.filter(line => line.kind === "user");
 	const calls = lines.filter(line => line.kind === "call");
-	const kept = [...newestWithin(users, budget.userChars), ...newestWithin(calls, budget.callChars)];
+	const pinned = pinnedUsers(users, budget.pinnedChars);
+	const recent = newestWithin(users.filter(line => !pinned.includes(line)), budget.userChars);
+	const kept = [...pinned, ...recent, ...newestWithin(calls, budget.callChars)];
 	kept.sort((a, b) => a.order - b.order || (a.kind === b.kind ? 0 : a.kind === "user" ? -1 : 1));
 	const omitted = lines.length - kept.length;
 	const body = kept.map(line => (line.kind === "user" ? `USER: ${line.text}` : `AGENT CALL: ${line.text}`)).join("\n");

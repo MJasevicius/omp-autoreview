@@ -3,7 +3,9 @@ import { completeSubcommand } from "../src/command";
 
 describe("completeSubcommand", () => {
 	const cases: Array<{ name: string; prefix: string; want: string[] }> = [
-		{ name: "empty prefix lists every subcommand", prefix: "", want: ["status", "on", "off", "model", "usage"] },
+		{ name: "empty prefix lists every subcommand", prefix: "", want: ["status", "on", "off", "model", "usage", "memory", "forget", "retention"] },
+		{ name: "shared m prefix", prefix: "m", want: ["model", "memory"] },
+		{ name: "retention is offered", prefix: "ret", want: ["retention"] },
 		{ name: "shared prefix lists both toggles", prefix: "o", want: ["on", "off"] },
 		{ name: "partial name", prefix: "us", want: ["usage"] },
 		{ name: "partial model", prefix: "mo", want: ["model"] },

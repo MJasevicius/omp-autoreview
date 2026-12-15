@@ -33,6 +33,10 @@ export function fromReply(usage: ReplyUsage): ReviewUsage | undefined {
 	return { input: usage.input, output: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite, cost: usage.cost.total };
 }
 
+export function sumUsage(a: ReviewUsage, b: ReviewUsage): ReviewUsage {
+	return { input: a.input + b.input, output: a.output + b.output, cacheRead: a.cacheRead + b.cacheRead, cacheWrite: a.cacheWrite + b.cacheWrite, cost: a.cost + b.cost };
+}
+
 function emptyTotals(): UsageTotals {
 	return { reviews: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
 }

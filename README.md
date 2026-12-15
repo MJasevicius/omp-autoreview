@@ -17,7 +17,7 @@ omp-autoreview answers omp's own approval prompt instead of replacing it. omp ke
 ```mermaid
 flowchart TD
     A[omp asks for approval] --> B{Hard rule?}
-    B -- "omp rule gave a reason, human-only tool,<br/>git commit/push, protected path" --> H[Normal dialog]
+    B -- "omp rule gave a reason, human-only tool, protected path,<br/>no recorded input, git commit/push, gh pr merge/close, gh release" --> H[Normal dialog]
     B -- no --> C[Classifier reviews the call]
     C -- allow --> OK[Approved once]
     C -- deny --> D[Denied; agent is told why]
@@ -25,10 +25,12 @@ flowchart TD
     C -- "error / timeout" --> H
 ```
 
-- The classifier sees your messages and the agent's earlier tool calls. By design, it does not see the agent's prose or any tool output, so it judges what the agent does, not what it says.
+- The classifier sees your messages and the agent's earlier tool calls. By design, it does not see the agent's prose or any tool output, so it judges what the agent does, not what it says. In long sessions your first message and any message with "don't", "never", "must not" or "stop" stay in view after older messages are dropped.
+- Git and `gh` publishing commands are caught in shell commands and in eval code, including argument lists such as `["git", "push"]`. A [remembered preference](#remembering-preferences) can send commits, pushes or `gh` publishing to the classifier instead.
 - The policy blocks destroying work, exfiltration, reading credentials, weakening the agent's own oversight, touching shared or production systems, and running untrusted code. A verdict with `critical` risk is never auto-approved.
 - After 3 denials in a row, the next denial goes to you instead, so the agent can't get stuck retrying.
-- If the model is unavailable or slow, the status line shows `auto-review DEGRADED` and every prompt falls back to you.
+- A reply that is not valid JSON is retried once. If the model is unavailable, slow or still unparseable, the status line shows `auto-review DEGRADED` and every prompt falls back to you.
+- Task subagents are not covered. omp runs them in `yolo` mode because they have no UI, so their tool calls raise no prompts for this extension to answer.
 
 ## Install
 
@@ -36,12 +38,12 @@ flowchart TD
 omp install github:MJasevicius/omp-autoreview
 ```
 
-That is all you need. Pin a release with `github:MJasevicius/omp-autoreview#v0.2.1`. Start a new omp session afterwards, and update later with `omp plugin upgrade omp-autoreview`.
+That is all you need. Pin a release with `github:MJasevicius/omp-autoreview#v0.3.0`. Start a new omp session afterwards, and update later with `omp plugin upgrade omp-autoreview`.
 
 Requirements:
 
 - omp with extension approval events (tested on v19.6.1)
-- an approval mode that prompts (`always-ask`, `always-ask-cached` or `write`); in omp's default `yolo` mode there are no prompts to answer
+- an approval mode that prompts; in omp's default `yolo` mode there are no prompts to answer. `always-ask` is recommended: edits and commands both reach the classifier. With `write`, omp approves edits itself and only commands reach it.
 - `git` on `PATH`
 - credentials for the classifier model, `anthropic/claude-sonnet-5` by default
 
@@ -53,20 +55,34 @@ Uninstall with `omp plugin uninstall omp-autoreview`.
 
 | Command | Effect |
 |---|---|
-| `/autoreview status` | Show state, model, timeout and audit path |
+| `/autoreview status` | Show state, model, timeout, audit path, retention and memory size |
 | `/autoreview off` | Stop answering prompts for this session |
 | `/autoreview on` | Resume |
 | `/autoreview model` | Pick the classifier model from the models you are logged in to |
 | `/autoreview model <provider/id>` | Set it directly, e.g. `/autoreview model openai/gpt-5.2` |
 | `/autoreview usage` | Classifier tokens and estimated cost: this session, all logged, per model |
+| `/autoreview memory` | List remembered preferences with their ids |
+| `/autoreview forget <id>` | Remove a remembered preference |
+| `/autoreview retention [days]` | Show or set how many days the audit log keeps |
 
-`/autoreview model` takes effect immediately and is saved as `model` in the config file below.
+`/autoreview model` and `/autoreview retention` take effect immediately and are saved in the config file below.
 
-Each decision is appended to the audit log (`~/.local/state/omp-autoreview/audit.jsonl`) as one JSON line. A line holds the tool, a 200-character input summary, the outcome, the reason and the latency. When the classifier ran, it also holds the model and its token usage. `/autoreview usage` adds these up, so deleting the log resets the totals. The cost is omp's estimate at list prices, so subscription logins are not billed that amount.
+Each decision is appended to the audit log (`~/.local/state/omp-autoreview/audit.jsonl`) as one JSON line. A line holds the tool, a 200-character input summary, the outcome, the reason and the latency. When the classifier ran, it also holds the model and its token usage; when its reply could not be parsed, the first 500 characters of the reply. Entries older than 90 days are deleted when a session starts; change that with `/autoreview retention <days>`. `/autoreview usage` adds up what the log still holds, so its totals cover the retention window. The cost is omp's estimate at list prices, so subscription logins are not billed that amount.
 
 ```sh
 tail -f ~/.local/state/omp-autoreview/audit.jsonl | jq -c '{toolName, outcome: .outcome.action, why: (.outcome.verdict.reason // .outcome.why // .outcome.error)}'
 ```
+
+## Remembering preferences
+
+Tell the agent what auto-review should do differently, for example "don't ask me before commits" or "always ask me before kubectl". The agent records it with the `autoreview_memory` tool, and a dialog shows you the exact text to confirm before anything is saved or removed. Preferences are added to the classifier's policy from the next review, in every session.
+
+- A preference can also send commits, pushes or `gh` publishing to the classifier instead of always asking you. The confirmation lists which.
+- omp's own prompt rules, human-only tools and protected paths stay with you whatever a preference says. If omp's config has a `bash.patterns` prompt rule for `git commit`, remove it too.
+- Only the main agent of an interactive session can change preferences. Subagents can only list them.
+- `/autoreview memory` lists them and `/autoreview forget <id>` removes one without asking the agent.
+
+Preferences are stored in `autoreview-memory.json` next to the config file. Edits to that file and to the config file from tool calls always go to you.
 
 ## Configuration
 
@@ -74,14 +90,16 @@ Optional. Config is read from `~/.omp/agent/autoreview.json`, or from the path i
 
 | Key | Default | Meaning |
 |---|---|---|
+| `enabled` | `true` | Answer prompts from the start of each session; `/autoreview on/off` still toggles the current session |
 | `model` | `anthropic/claude-sonnet-5` | Classifier model, in any `provider/id` that omp can resolve; `/autoreview model` writes it |
 | `timeoutMs` | `15000` | Review time limit; after that the prompt goes to you |
 | `maxConsecutiveDenials` | `3` | Denials in a row before escalating to you |
 | `humanOnlyTools` | `["delete", "move"]` | Tools that always go to you |
-| `protectedPaths` | `["~/.claude"]` | Calls that mention these paths always go to you |
+| `protectedPaths` | `~/.claude`, the config file, the memory file | Calls that mention these paths always go to you |
 | `trusted` | `[]` | Hosts, orgs or repos the policy treats as trusted, on top of the current repo, its remotes and `localhost` |
 | `extraPolicy` | `""` | Extra rules appended to the classifier's policy |
 | `auditPath` | `~/.local/state/omp-autoreview/audit.jsonl` | Audit log location |
+| `auditRetentionDays` | `90` | Days the audit log keeps; `/autoreview retention` writes it |
 
 The list keys add to the defaults; they never replace them. Your organisation-specific setup belongs in this file, not in the code. For example:
 
@@ -114,8 +132,9 @@ BUN_BE_BUN=1 omp test test  # or: bun test test
 | `src/gate.ts` | Turns a verdict into approve / deny / ask / degraded |
 | `src/policy.ts` | Classifier system prompt |
 | `src/review.ts`, `src/transcript.ts` | Classifier request and the transcript it sees |
-| `src/config.ts`, `src/audit.ts` | Config loading and saving, audit log |
-| `src/usage.ts` | Token usage totals for `/autoreview usage` |
+| `src/config.ts`, `src/audit.ts` | Config loading and saving, audit log and its retention |
+| `src/memory.ts` | Remembered preferences and the `autoreview_memory` tool logic |
+| `src/command.ts`, `src/usage.ts` | `/autoreview` completions, token usage totals |
 
 ## License
 

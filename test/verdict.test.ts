@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseVerdict, type Verdict } from "../src/verdict";
+import { parseVerdict, type Verdict, VerdictError } from "../src/verdict";
 
 describe("parseVerdict", () => {
 	const cases: Array<{ name: string; text: string; want?: Verdict; error?: string }> = [
@@ -21,6 +21,26 @@ describe("parseVerdict", () => {
 		test(c.name, () => {
 			if (c.error) expect(() => parseVerdict(c.text)).toThrow(c.error);
 			else expect(parseVerdict(c.text)).toEqual(c.want as Verdict);
+		});
+	}
+});
+
+describe("VerdictError reply", () => {
+	const cases: Array<{ name: string; text: string; reply: string }> = [
+		{ name: "short reply is kept whole", text: '{"decision":"allow","reason":"x', reply: '{"decision":"allow","reason":"x' },
+		{ name: "long reply is capped at 500 characters", text: `{"decision":"${"y".repeat(800)}`, reply: `{"decision":"${"y".repeat(800)}`.slice(0, 500) },
+	];
+
+	for (const c of cases) {
+		test(c.name, () => {
+			let caught: unknown;
+			try {
+				parseVerdict(c.text);
+			} catch (error) {
+				caught = error;
+			}
+			expect(caught).toBeInstanceOf(VerdictError);
+			expect((caught as VerdictError).reply).toBe(c.reply);
 		});
 	}
 });

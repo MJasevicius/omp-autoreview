@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildTranscript } from "../src/transcript";
+import { buildTranscript, type TranscriptBudget } from "../src/transcript";
 
 const user = (text: string) => ({ type: "message", message: { role: "user", content: [{ type: "text", text }] } });
 const assistant = (text: string, calls: Array<{ name: string; arguments: unknown }>) => ({
@@ -12,7 +12,7 @@ const assistant = (text: string, calls: Array<{ name: string; arguments: unknown
 const result = (text: string) => ({ type: "message", message: { role: "toolResult", toolCallId: "t", toolName: "read", content: [{ type: "text", text }] } });
 
 describe("buildTranscript", () => {
-	const cases: Array<{ name: string; entries: unknown[]; budget?: { userChars: number; callChars: number; perEntryChars: number }; includes: string[]; excludes: string[]; ordered?: string[] }> = [
+	const cases: Array<{ name: string; entries: unknown[]; budget?: TranscriptBudget; includes: string[]; excludes: string[]; ordered?: string[] }> = [
 		{
 			name: "calls and user messages keep chronological order",
 			entries: [user("first"), assistant("", [{ name: "read", arguments: { path: "a" } }]), user("second")],
@@ -39,16 +39,38 @@ describe("buildTranscript", () => {
 			excludes: ["agent-written summary"],
 		},
 		{
-			name: "budget keeps newest user messages and notes omission",
-			entries: [user("old request aaaaaaaaaa"), user("new request bbbbbbbbbb")],
-			budget: { userChars: 30, callChars: 100, perEntryChars: 100 },
-			includes: ["new request", "[1 older entries omitted]"],
+			name: "budget keeps the first and newest user messages and notes omission",
+			entries: [user("first task cccccccccc"), user("old request aaaaaaaaaa"), user("new request bbbbbbbbbb")],
+			budget: { pinnedChars: 100, userChars: 30, callChars: 100, perEntryChars: 100 },
+			includes: ["first task", "new request", "[1 older entries omitted]"],
 			excludes: ["old request"],
+		},
+		{
+			name: "old boundary messages survive a full user budget",
+			entries: [user("fix the tests"), user("don't push anything"), user("filler one aaaaaaaaaa"), user("filler two bbbbbbbbbb")],
+			budget: { pinnedChars: 100, userChars: 25, callChars: 100, perEntryChars: 100 },
+			includes: ["USER: fix the tests", "USER: don't push anything", "filler two"],
+			excludes: ["filler one"],
+			ordered: ["USER: fix the tests", "USER: don't push anything", "USER: filler two"],
+		},
+		{
+			name: "curly apostrophe and never count as boundaries",
+			entries: [user("task"), user("don’t touch prod"), user("never force push"), user("middle aaaaaaaaaa"), user("latest")],
+			budget: { pinnedChars: 100, userChars: 10, callChars: 100, perEntryChars: 100 },
+			includes: ["don’t touch prod", "never force push", "latest"],
+			excludes: ["middle"],
+		},
+		{
+			name: "pinned budget keeps the newest boundary messages",
+			entries: [user("task"), user("never touch staging aaaa"), user("never touch prod bbbb"), user("latest")],
+			budget: { pinnedChars: 30, userChars: 10, callChars: 100, perEntryChars: 100 },
+			includes: ["USER: task", "never touch prod", "latest"],
+			excludes: ["staging"],
 		},
 		{
 			name: "long entries are clipped in the middle",
 			entries: [user(`start-${"x".repeat(500)}-end`)],
-			budget: { userChars: 1_000, callChars: 100, perEntryChars: 100 },
+			budget: { pinnedChars: 1_000, userChars: 1_000, callChars: 100, perEntryChars: 100 },
 			includes: ["start-", "-end", "chars cut"],
 			excludes: ["x".repeat(200)],
 		},

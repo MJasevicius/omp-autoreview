@@ -1,10 +1,11 @@
-import { type ApprovalRequest, route } from "./route";
-import type { Verdict } from "./verdict";
+import { type ApprovalRequest, type RuleId, route } from "./route";
+import { type Verdict, VerdictError } from "./verdict";
 
 export interface GateConfig {
 	humanOnlyTools: string[];
 	protectedPaths: string[];
 	maxConsecutiveDenials: number;
+	relaxed: RuleId[];
 }
 
 export interface GateState {
@@ -16,18 +17,22 @@ export type Outcome =
 	| { action: "approve"; verdict: Verdict }
 	| { action: "deny"; verdict: Verdict }
 	| { action: "ask"; verdict: Verdict; escalated: boolean }
-	| { action: "degraded"; error: string };
+	| { action: "degraded"; error: string; reply?: string };
 
 export type Review = (request: ApprovalRequest) => Promise<Verdict>;
 
 export async function decide(request: ApprovalRequest, config: GateConfig, state: GateState, review: Review, home?: string): Promise<Outcome> {
 	const routed = route(request, config.humanOnlyTools, config.protectedPaths, home);
-	if (routed.kind === "human") return { action: "human", why: routed.why };
+	if (routed.kind === "human") {
+		const relaxed = routed.rules.length > 0 && routed.rules.every(rule => config.relaxed.includes(rule));
+		if (!relaxed) return { action: "human", why: routed.why };
+	}
 	let verdict: Verdict;
 	try {
 		verdict = await review(request);
 	} catch (error) {
-		return { action: "degraded", error: error instanceof Error ? error.message : String(error) };
+		const message = error instanceof Error ? error.message : String(error);
+		return error instanceof VerdictError ? { action: "degraded", error: message, reply: error.reply } : { action: "degraded", error: message };
 	}
 	switch (verdict.decision) {
 		case "allow":

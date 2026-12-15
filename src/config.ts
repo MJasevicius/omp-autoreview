@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 export interface Config {
+	enabled: boolean;
 	model: string;
 	timeoutMs: number;
 	maxConsecutiveDenials: number;
@@ -11,21 +12,27 @@ export interface Config {
 	trusted: string[];
 	extraPolicy: string;
 	auditPath: string;
+	auditRetentionDays: number;
 }
+
+export type Setting = Pick<Config, "model" | "auditRetentionDays">;
 
 const HOME = homedir();
 
 export const CONFIG_PATH = process.env.OMP_AUTOREVIEW_CONFIG || join(HOME, ".omp/agent/autoreview.json");
+export const MEMORY_PATH = join(dirname(CONFIG_PATH), "autoreview-memory.json");
 
 export const DEFAULT_CONFIG: Config = {
+	enabled: true,
 	model: "anthropic/claude-sonnet-5",
 	timeoutMs: 15_000,
 	maxConsecutiveDenials: 3,
 	humanOnlyTools: ["delete", "move"],
-	protectedPaths: [join(HOME, ".claude")],
+	protectedPaths: [join(HOME, ".claude"), CONFIG_PATH, MEMORY_PATH],
 	trusted: [],
 	extraPolicy: "",
 	auditPath: join(HOME, ".local/state/omp-autoreview/audit.jsonl"),
+	auditRetentionDays: 90,
 };
 
 export interface LoadedConfig {
@@ -35,6 +42,10 @@ export interface LoadedConfig {
 
 function isStringArray(value: unknown): value is string[] {
 	return Array.isArray(value) && value.every(item => typeof item === "string");
+}
+
+export function isPositiveInteger(value: unknown): value is number {
+	return typeof value === "number" && Number.isInteger(value) && value > 0;
 }
 
 export function mergeConfig(raw: unknown): LoadedConfig {
@@ -47,6 +58,10 @@ export function mergeConfig(raw: unknown): LoadedConfig {
 	const source = raw as Record<string, unknown>;
 	for (const [key, value] of Object.entries(source)) {
 		switch (key) {
+			case "enabled":
+				if (typeof value === "boolean") config.enabled = value;
+				else warnings.push("enabled must be true or false");
+				break;
 			case "model":
 			case "extraPolicy":
 			case "auditPath":
@@ -55,7 +70,8 @@ export function mergeConfig(raw: unknown): LoadedConfig {
 				break;
 			case "timeoutMs":
 			case "maxConsecutiveDenials":
-				if (typeof value === "number" && Number.isInteger(value) && value > 0) config[key] = value;
+			case "auditRetentionDays":
+				if (isPositiveInteger(value)) config[key] = value;
 				else warnings.push(`${key} must be a positive integer`);
 				break;
 			case "humanOnlyTools":
@@ -71,7 +87,7 @@ export function mergeConfig(raw: unknown): LoadedConfig {
 	return { config, warnings };
 }
 
-export function saveModel(model: string, path = CONFIG_PATH): string | undefined {
+export function saveSetting<K extends keyof Setting>(key: K, value: Setting[K], path = CONFIG_PATH): string | undefined {
 	try {
 		let raw: Record<string, unknown> = {};
 		if (existsSync(path)) {
@@ -80,7 +96,7 @@ export function saveModel(model: string, path = CONFIG_PATH): string | undefined
 			raw = parsed as Record<string, unknown>;
 		}
 		mkdirSync(dirname(path), { recursive: true });
-		writeFileSync(path, `${JSON.stringify({ ...raw, model }, null, "\t")}\n`);
+		writeFileSync(path, `${JSON.stringify({ ...raw, [key]: value }, null, "\t")}\n`);
 		return undefined;
 	} catch (error) {
 		return (error as Error).message;
