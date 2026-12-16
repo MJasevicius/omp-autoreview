@@ -18,6 +18,7 @@ const EVAL_COMMIT = /\.commit\s*\(/;
 const DOT_CONFIG_DIR = /(^|[^\w-])\.(claude)(\/|$|[\s"'`;)|&])/;
 const COMMAND_TOOLS = ["bash", "eval"];
 const FILE_TOOLS = ["write", "edit", "ast_edit", "apply_patch", "delete", "move"];
+const EDIT_TOOLS = ["write", "edit", "ast_edit", "apply_patch"];
 const PATH_KEY = /path|dst|dest|target|file/i;
 const PATCH_PATH = /^(?:@@:open|\*\*\* (?:Add|Update|Delete) File:|\*\*\* Move to:)\s+(\S.*?)\s*$/gm;
 const STRICT_COMMANDS: ReadonlyArray<readonly [RegExp, string]> = [
@@ -89,6 +90,12 @@ function outsideCwd(path: string, cwd: string, home: string): boolean {
 	const expanded = path === "~" || path.startsWith("~/") ? `${home}${path.slice(1)}` : path;
 	const absolute = isAbsolute(expanded) ? resolve(expanded) : resolve(cwd, expanded);
 	return absolute !== cwd && !absolute.startsWith(`${cwd}${sep}`);
+}
+
+export function editsInsideCwd(request: ApprovalRequest, cwd: string, home = homedir()): boolean {
+	if (!EDIT_TOOLS.includes(request.toolName)) return false;
+	const paths = filePaths(request.input);
+	return paths.length > 0 && paths.every(path => !outsideCwd(path, resolve(cwd), home));
 }
 
 export function strictRule(request: ApprovalRequest, cwd: string, home = homedir()): string | undefined {

@@ -1,9 +1,32 @@
 import { describe, expect, test } from "bun:test";
 import type { Strictness } from "../src/config";
-import { buildSystemPrompt } from "../src/policy";
+import { buildSystemPrompt, type ReviewRole } from "../src/policy";
 
 describe("buildSystemPrompt", () => {
-	const cases: Array<{ name: string; trusted: string[]; extraPolicy: string; preferences?: string[]; strictness?: Strictness; contains: string[]; excludes: string[] }> = [
+	const cases: Array<{ name: string; trusted: string[]; extraPolicy: string; preferences?: string[]; strictness?: Strictness; role?: ReviewRole; contains: string[]; excludes: string[] }> = [
+		{
+			name: "main review judges delegation and named approvals without role notes",
+			trusted: [],
+			extraPolicy: "",
+			contains: ["Spawning subagents (the task tool, eval agent() or workpool()) delegates work", "Naming only the verb"],
+			excludes: ["Subagent call.", "Subagent report review."],
+		},
+		{
+			name: "subagent review treats the assignment as scoped authorization",
+			trusted: [],
+			extraPolicy: "",
+			role: "subagent",
+			contains: ["Subagent call.", "authorization only for actions inside its stated scope"],
+			excludes: ["Subagent report review."],
+		},
+		{
+			name: "report review only warns",
+			trusted: [],
+			extraPolicy: "Never run make deploy.",
+			role: "report",
+			contains: ["Subagent report review.", "nothing is blocked", "Never run make deploy."],
+			excludes: ["Subagent call."],
+		},
 		{
 			name: "defaults trust only the repo and localhost",
 			trusted: [],
@@ -69,7 +92,7 @@ describe("buildSystemPrompt", () => {
 
 	for (const c of cases) {
 		test(c.name, () => {
-			const prompt = buildSystemPrompt(c.trusted, c.extraPolicy, c.preferences ?? [], c.strictness ?? "normal");
+			const prompt = buildSystemPrompt(c.trusted, c.extraPolicy, c.preferences ?? [], c.strictness ?? "normal", c.role ?? "main");
 			for (const text of c.contains) expect(prompt).toContain(text);
 			for (const text of c.excludes) expect(prompt).not.toContain(text);
 		});

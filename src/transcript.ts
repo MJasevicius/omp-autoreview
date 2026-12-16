@@ -40,7 +40,26 @@ function toolCalls(content: unknown): string[] {
 	return content
 		.map(block => record(block))
 		.filter(block => block?.type === "toolCall" && typeof block.name === "string")
-		.map(block => `${block?.name as string} ${JSON.stringify(block?.arguments ?? {})}`);
+		.map(block => `${block?.name as string} ${JSON.stringify(withoutDescription(block?.arguments))}`);
+}
+
+function withoutDescription(args: unknown): unknown {
+	const fields = record(args);
+	if (!fields || !("i" in fields)) return args ?? {};
+	const { i: _description, ...rest } = fields;
+	return rest;
+}
+
+export function callDescription(entries: unknown[], toolCallId: string): string | undefined {
+	for (let i = entries.length - 1; i >= 0; i--) {
+		const content = record(record(entries[i])?.message)?.content;
+		if (!Array.isArray(content)) continue;
+		const call = content.map(block => record(block)).find(block => block?.type === "toolCall" && block.id === toolCallId);
+		if (!call) continue;
+		const intent = record(call.arguments)?.i;
+		return typeof intent === "string" && intent.trim() !== "" ? intent.trim() : undefined;
+	}
+	return undefined;
 }
 
 export function extractLines(entries: unknown[], perEntryChars: number): Line[] {

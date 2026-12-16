@@ -6,6 +6,7 @@ import type { ReviewUsage } from "./usage";
 
 export interface AuditRecord {
 	sessionId: string;
+	agent?: string;
 	toolName: string;
 	summary: string;
 	outcome: Outcome;

@@ -11,6 +11,7 @@ export interface Config {
 	model: string;
 	timeoutMs: number;
 	maxConsecutiveDenials: number;
+	maxTotalDenials: number;
 	humanOnlyTools: string[];
 	protectedPaths: string[];
 	trusted: string[];
@@ -32,6 +33,7 @@ export const DEFAULT_CONFIG: Config = {
 	model: "anthropic/claude-sonnet-5",
 	timeoutMs: 15_000,
 	maxConsecutiveDenials: 3,
+	maxTotalDenials: 20,
 	humanOnlyTools: ["delete", "move"],
 	protectedPaths: [join(HOME, ".claude"), CONFIG_PATH, MEMORY_PATH],
 	trusted: [],
@@ -83,6 +85,7 @@ export function mergeConfig(raw: unknown): LoadedConfig {
 				break;
 			case "timeoutMs":
 			case "maxConsecutiveDenials":
+			case "maxTotalDenials":
 			case "auditRetentionDays":
 				if (isPositiveInteger(value)) config[key] = value;
 				else warnings.push(`${key} must be a positive integer`);

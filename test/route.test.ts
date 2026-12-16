@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { type RuleId, route, strictRule } from "../src/route";
+import { editsInsideCwd, type RuleId, route, strictRule } from "../src/route";
 
 const HOME = "/Users/dev";
 const HUMAN_ONLY = ["delete", "mcp__atlassian_editjiraissue"];
@@ -52,6 +52,27 @@ describe("route", () => {
 			if (got.kind !== "human") return;
 			if (c.whyIncludes) expect(got.why).toContain(c.whyIncludes);
 			if (c.rules) expect(got.rules).toEqual(c.rules);
+		});
+	}
+});
+
+describe("editsInsideCwd", () => {
+	const CWD = `${HOME}/repo`;
+	const cases: Array<{ name: string; toolName: string; input: unknown; want: boolean }> = [
+		{ name: "relative write inside", toolName: "write", input: { path: "src/a.ts", content: "x" }, want: true },
+		{ name: "absolute write inside", toolName: "write", input: { path: `${CWD}/src/a.ts`, content: "x" }, want: true },
+		{ name: "parent escape", toolName: "write", input: { path: "../other/a.ts", content: "x" }, want: false },
+		{ name: "home path outside", toolName: "write", input: { path: "~/.zshrc", content: "x" }, want: false },
+		{ name: "edit patch inside", toolName: "edit", input: { input: "@@:open src/a.ts\n@@:find\nx\n@@:rep\ny" }, want: true },
+		{ name: "edit patch with one file outside", toolName: "edit", input: { input: "@@:open src/a.ts\n@@:find\nx\n@@:rep\ny\n@@:open /etc/hosts\n@@:find\na\n@@:rep\nb" }, want: false },
+		{ name: "no path at all", toolName: "write", input: { content: "x" }, want: false },
+		{ name: "delete is never a local edit", toolName: "delete", input: { path: "src/a.ts" }, want: false },
+		{ name: "bash is never a local edit", toolName: "bash", input: { command: "echo x > src/a.ts" }, want: false },
+	];
+
+	for (const c of cases) {
+		test(c.name, () => {
+			expect(editsInsideCwd({ toolName: c.toolName, input: c.input }, CWD, HOME)).toBe(c.want);
 		});
 	}
 });

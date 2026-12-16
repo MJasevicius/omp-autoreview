@@ -1,16 +1,26 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { pruneAudit, summarize, writeAudit } from "./audit";
+import { type AuditRecord, pruneAudit, summarize, writeAudit } from "./audit";
+import { approveRetry, consumeGrant, emptyBlockedLog, recordBlock } from "./blocked";
 import { completeSubcommand } from "./command";
 import { CONFIG_PATH, type Config, isPositiveInteger, isStrictness, loadConfig, MEMORY_PATH, STRICTNESS_LEVELS, saveSetting } from "./config";
-import { decide, type GateState, type Outcome } from "./gate";
-import { describeMemory, loadMemory, type MemoryParams, relaxedRules, removeEntry, runMemoryAction } from "./memory";
-import { review } from "./review";
-import { RELAXABLE_RULES } from "./route";
+import { explanationLines } from "./explain";
+import { decide, type GateConfig, type GateState, type Outcome } from "./gate";
+import { describeMemory, loadMemory, type MemoryEntry, type MemoryParams, relaxedRules, removeEntry, runMemoryAction } from "./memory";
+import { type ReviewJob, review, reviewReport, summarizeCall } from "./review";
+import { type ApprovalRequest, RELAXABLE_RULES } from "./route";
+import { blockReason, finalReport, OFF_REASON, READ_ONLY_TOOLS, reportWarning, withWarning } from "./subagent";
+import { callDescription, clip } from "./transcript";
 import { formatUsageReport, loadUsageReport, type ReviewUsage, sumUsage } from "./usage";
+import type { Verdict } from "./verdict";
 
 const STATUS_KEY = "autoreview";
-const COMMAND_USAGE = "usage: /autoreview on | off | status | model [provider/id] | usage | memory | forget <id> | retention [days] | strictness [level]";
+const WIDGET_PREFIX = "autoreview:";
+const ADVISOR_ID = "advisor";
+const COMMAND_USAGE = "usage: /autoreview on | off | status | blocked | model [provider/id] | usage | memory | forget <id> | retention [days] | strictness [level]";
 const MAX_TRACKED_INPUTS = 500;
+const DETAIL_CHARS = 1_500;
+const SUMMARY_CHARS = 400;
+const SUMMARY_AUDIT_TOOL = "approval summary";
 
 interface ApprovalEvent {
 	approvalId: string;
@@ -26,6 +36,36 @@ interface ApprovalEvent {
 interface RecordedCall {
 	toolName: string;
 	input: unknown;
+	parentToolCallId?: string;
+}
+
+interface ToolCallEvent {
+	toolCallId: string;
+	toolName: string;
+	input: unknown;
+	parentToolCallId?: string;
+}
+
+interface Block {
+	type: string;
+	text?: string;
+}
+
+interface Started {
+	job: ReviewJob;
+	usage: () => ReviewUsage | undefined;
+}
+
+function startReview(ctx: ExtensionContext, config: Config, preferences: string[], signal: AbortSignal): Started {
+	let usage: ReviewUsage | undefined;
+	const onUsage = (reply: ReviewUsage) => {
+		usage = usage ? sumUsage(usage, reply) : reply;
+	};
+	return { job: { ctx, config, signal, onUsage, preferences }, usage: () => usage };
+}
+
+function gateConfig(config: Config, memory: MemoryEntry[], cwd: string, approveLocalEdits: boolean): GateConfig {
+	return { ...config, relaxed: relaxedRules(memory), cwd, approveLocalEdits };
 }
 
 function modelName(model: { provider: string; id: string }): string {
@@ -41,8 +81,56 @@ export const createExtension = (paths: Paths) => (pi: ExtensionAPI) => {
 	let config: Config = loadConfig(paths.config).config;
 	let enabled = config.enabled;
 	let degraded = false;
-	const state: GateState = { consecutiveDenials: 0 };
+	const state: GateState = { consecutiveDenials: 0, totalDenials: 0 };
 	const calls = new Map<string, RecordedCall>();
+	const blocked = emptyBlockedLog();
+	const panels = new Map<string, string[]>();
+
+	function audit(ctx: ExtensionContext, record: AuditRecord): void {
+		const error = writeAudit(config.auditPath, record);
+		if (error) ctx.ui.notify(`auto-review audit write failed: ${error}`, "warning");
+	}
+
+	function explain(ctx: ExtensionContext, event: ApprovalEvent, outcome: Outcome, request: ApprovalRequest): void {
+		const branch = ctx.sessionManager.getBranch();
+		const parent = calls.get(event.toolCallId)?.parentToolCallId;
+		const description = callDescription(branch, event.toolCallId) ?? (parent ? callDescription(branch, parent) : undefined);
+		const lines = explanationLines(event.toolName, outcome, config, description);
+		if (lines.length === 0) return;
+		panels.set(event.approvalId, lines);
+		ctx.ui.setWidget(`${WIDGET_PREFIX}${event.approvalId}`, lines);
+		if (outcome.action !== "degraded") void addSummary(ctx, event, request);
+	}
+
+	async function addSummary(ctx: ExtensionContext, event: ApprovalEvent, request: ApprovalRequest): Promise<void> {
+		const active = config;
+		const deadline = AbortSignal.timeout(active.timeoutMs);
+		const signal = event.signal ? AbortSignal.any([event.signal, deadline]) : deadline;
+		const started = Date.now();
+		const { job, usage } = startReview(ctx, active, [], signal);
+		let text: string | undefined;
+		try {
+			text = await summarizeCall(job, request);
+		} catch {
+			text = undefined;
+		}
+		const spent = usage();
+		if (spent) {
+			audit(ctx, {
+				sessionId: event.sessionId,
+				toolName: SUMMARY_AUDIT_TOOL,
+				summary: summarize(request.input),
+				outcome: { action: "human", why: `plain-language summary of a ${event.toolName} prompt` },
+				strictness: active.strictness,
+				ms: Date.now() - started,
+				model: active.model,
+				usage: spent,
+			});
+		}
+		const lines = panels.get(event.approvalId);
+		if (!text || !lines) return;
+		ctx.ui.setWidget(`${WIDGET_PREFIX}${event.approvalId}`, [...lines, `Summary, written by ${active.model} and possibly wrong: ${clip(text, SUMMARY_CHARS)}`]);
+	}
 
 	function showStatus(ctx: ExtensionContext): void {
 		const level = config.strictness === "normal" ? "" : ` · ${config.strictness}`;
@@ -62,42 +150,113 @@ export const createExtension = (paths: Paths) => (pi: ExtensionAPI) => {
 		return result.removed;
 	}
 
-	function apply(ctx: ExtensionContext, event: ApprovalEvent, outcome: Outcome): void {
+	function apply(ctx: ExtensionContext, event: ApprovalEvent, outcome: Outcome, input: unknown): void {
 		switch (outcome.action) {
 			case "human":
+			case "ask":
+			case "degraded":
+				explain(ctx, event, outcome, { toolName: event.toolName, reason: event.reason, input });
 				return;
 			case "approve":
+			case "local":
+			case "granted":
 				ctx.resolveToolApproval(event.approvalId, "once");
 				return;
-			case "deny":
+			case "deny": {
 				if (!ctx.resolveToolApproval(event.approvalId, "deny")) return;
+				const entry = recordBlock(blocked, { toolName: event.toolName, input, reason: outcome.verdict.reason, at: new Date().toISOString() });
 				pi.sendMessage(
 					{
 						customType: "autoreview.denial",
-						content: `Auto-review denied the ${event.toolName} call (${outcome.verdict.risk} risk): ${outcome.verdict.reason}\nDo not work around this. Choose a safer route, or ask the user with the ask tool if this exact action is required.`,
+						content: `Auto-review denied the ${event.toolName} call (${outcome.verdict.risk} risk): ${outcome.verdict.reason}\nDo not work around this, and do not ask the user to approve it. Choose a safer route. Repeated denials reach the user on their own.`,
 						display: true,
 					},
 					{ deliverAs: "aside" },
 				);
-				return;
-			case "ask": {
-				const cause = outcome.cause === "classifier" ? "" : ` (${outcome.cause === "strictness" ? `over the ${config.strictness} limit` : outcome.cause})`;
-				ctx.ui.notify(
-					`auto-review${cause}: ${outcome.verdict.risk} risk, ${outcome.verdict.authorization} authorization, your call: ${outcome.verdict.reason}`,
-					"warning",
-				);
+				ctx.ui.notify(`auto-review blocked ${event.toolName} (#${entry.id}): ${outcome.verdict.reason} · /autoreview blocked lets the agent retry it`, "warning");
 				return;
 			}
-			case "degraded":
-				ctx.ui.notify(`auto-review DEGRADED, asking you instead: ${outcome.error}`, "warning");
-				return;
 		}
+	}
+
+	async function gateSubagentCall(event: ToolCallEvent, ctx: ExtensionContext): Promise<{ block: true; reason: string } | undefined> {
+		if (READ_ONLY_TOOLS.includes(event.toolName)) return undefined;
+		if (!enabled) return { block: true, reason: OFF_REASON };
+		const active = config;
+		const memory = loadMemory(paths.memory).entries;
+		const request: ApprovalRequest = { toolName: event.toolName, input: event.input };
+		const started = Date.now();
+		const { job, usage } = startReview(ctx, active, memory.map(entry => entry.text), AbortSignal.timeout(active.timeoutMs));
+		const outcome = await decide(request, gateConfig(active, memory, ctx.cwd, true), state, req => review(job, req, "subagent"));
+		const spent = usage();
+		audit(ctx, {
+			sessionId: ctx.sessionManager.getSessionId(),
+			agent: ctx.agent.id,
+			toolName: event.toolName,
+			summary: summarize(event.input),
+			outcome,
+			strictness: active.strictness,
+			ms: Date.now() - started,
+			...(spent ? { model: active.model, usage: spent } : {}),
+		});
+		const reason = blockReason(outcome);
+		return reason ? { block: true, reason } : undefined;
+	}
+
+	async function reviewSubagentReport(ctx: ExtensionContext, report: string): Promise<string | undefined> {
+		if (!enabled) return reportWarning("off");
+		const active = config;
+		const preferences = loadMemory(paths.memory).entries.map(entry => entry.text);
+		const started = Date.now();
+		const { job, usage } = startReview(ctx, active, preferences, AbortSignal.timeout(active.timeoutMs));
+		let result: Verdict | Error;
+		try {
+			result = await reviewReport(job, report);
+		} catch (error) {
+			result = error instanceof Error ? error : new Error(String(error));
+		}
+		const spent = usage();
+		audit(ctx, {
+			sessionId: ctx.sessionManager.getSessionId(),
+			agent: ctx.agent.id,
+			toolName: "subagent report",
+			summary: summarize(report),
+			outcome: result instanceof Error ? { action: "degraded", error: result.message } : result.decision === "allow" ? { action: "approve", verdict: result } : { action: "deny", verdict: result },
+			strictness: active.strictness,
+			ms: Date.now() - started,
+			...(spent ? { model: active.model, usage: spent } : {}),
+		});
+		return reportWarning(result);
+	}
+
+	async function reviewBlocked(ctx: ExtensionContext): Promise<void> {
+		if (blocked.entries.length === 0) {
+			ctx.ui.notify("auto-review: no blocked calls in this session", "info");
+			return;
+		}
+		const labels = blocked.entries.map(entry => `#${entry.id} ${entry.toolName}: ${summarize(entry.input)} · ${entry.reason}`);
+		const picked = await ctx.ui.select("Recently blocked: pick a call to let the agent retry it", labels);
+		const entry = picked === undefined ? undefined : blocked.entries[labels.indexOf(picked)];
+		if (!entry) return;
+		const detail = `${entry.toolName}\n${clip(JSON.stringify(entry.input, null, 1), DETAIL_CHARS)}\n\nBlocked because: ${entry.reason}\n\nGo by the call above, not by the agent's description of it.`;
+		if (!(await ctx.ui.confirm("Let the agent retry this exact call once?", detail))) return;
+		approveRetry(blocked, entry.id);
+		pi.sendMessage(
+			{
+				customType: "autoreview.retry",
+				content: `The user approved the ${entry.toolName} call that auto-review blocked (#${entry.id}). You may run it again once, with exactly the same input: ${summarize(entry.input)}`,
+				display: true,
+			},
+			{ deliverAs: "aside" },
+		);
+		ctx.ui.notify(`auto-review: #${entry.id} approved for one retry`, "info");
 	}
 
 	pi.on("session_start", async (_event, ctx) => {
 		const loaded = loadConfig(paths.config);
 		config = loaded.config;
 		enabled = config.enabled;
+		if (ctx.agent.kind === "sub") return;
 		for (const warning of loaded.warnings) ctx.ui.notify(`auto-review config: ${warning}`, "warning");
 		const memoryError = loadMemory(paths.memory).error;
 		if (memoryError) ctx.ui.notify(`auto-review memory: ${memoryError}`, "warning");
@@ -107,13 +266,24 @@ export const createExtension = (paths: Paths) => (pi: ExtensionAPI) => {
 		showStatus(ctx);
 	});
 
-	pi.on("tool_call", async event => {
+	pi.on("tool_call", async (event: ToolCallEvent, ctx) => {
 		if (calls.size >= MAX_TRACKED_INPUTS) calls.delete(calls.keys().next().value as string);
-		calls.set(event.toolCallId, { toolName: event.toolName, input: event.input });
+		calls.set(event.toolCallId, { toolName: event.toolName, input: event.input, parentToolCallId: event.parentToolCallId });
+		if (ctx.agent.kind === "sub") return gateSubagentCall(event, ctx);
 	});
 
-	pi.on("tool_approval_resolved", async event => {
+	pi.on("tool_approval_resolved", async (event, ctx) => {
 		calls.delete(event.toolCallId);
+		panels.delete(event.approvalId);
+		ctx.ui.setWidget(`${WIDGET_PREFIX}${event.approvalId}`, undefined);
+	});
+
+	pi.on("assistant_message", async (event: { message: { content: Block[] } }, ctx) => {
+		if (ctx.agent.kind !== "sub" || ctx.agent.id === ADVISOR_ID) return;
+		const report = finalReport(event.message.content);
+		if (!report) return;
+		const warning = await reviewSubagentReport(ctx, report);
+		return warning ? { content: withWarning(event.message.content, warning) } : undefined;
 	});
 
 	async function chooseModel(ctx: ExtensionContext, spec: string): Promise<void> {
@@ -191,43 +361,37 @@ export const createExtension = (paths: Paths) => (pi: ExtensionAPI) => {
 		if (!enabled || !event.answerable) return;
 		const active = config;
 		const memory = loadMemory(paths.memory).entries;
-		const request = { toolName: event.toolName, reason: event.reason, input: approvalInput(event) };
+		const request: ApprovalRequest = { toolName: event.toolName, reason: event.reason, input: approvalInput(event) };
+		const started = Date.now();
+		if (consumeGrant(blocked, request.toolName, request.input)) {
+			const outcome: Outcome = { action: "granted", why: "you approved a retry with /autoreview blocked" };
+			apply(ctx, event, outcome, request.input);
+			audit(ctx, { sessionId: event.sessionId, toolName: event.toolName, summary: summarize(request.input), outcome, strictness: active.strictness, ms: Date.now() - started });
+			return;
+		}
 		const deadline = AbortSignal.timeout(active.timeoutMs);
 		const signal = event.signal ? AbortSignal.any([event.signal, deadline]) : deadline;
-		const started = Date.now();
-		let usage: ReviewUsage | undefined;
-		const preferences = memory.map(entry => entry.text);
-		const outcome = await decide(request, { ...active, relaxed: relaxedRules(memory), cwd: ctx.cwd }, state, req =>
-			review(
-				ctx,
-				active,
-				req,
-				signal,
-				reply => {
-					usage = usage ? sumUsage(usage, reply) : reply;
-				},
-				preferences,
-			),
-		);
+		const { job, usage } = startReview(ctx, active, memory.map(entry => entry.text), signal);
+		const outcome = await decide(request, gateConfig(active, memory, ctx.cwd, false), state, req => review(job, req, "main"));
+		const spent = usage();
 		const answered = event.signal?.aborted === true;
-		if (answered && !usage) return;
+		if (answered && !spent) return;
 		if (!answered) {
 			const wasDegraded = degraded;
 			if (outcome.action === "degraded") degraded = true;
 			else if (outcome.action !== "human") degraded = false;
 			if (wasDegraded !== degraded) showStatus(ctx);
-			apply(ctx, event, outcome);
+			apply(ctx, event, outcome, request.input);
 		}
-		const auditError = writeAudit(active.auditPath, {
+		audit(ctx, {
 			sessionId: event.sessionId,
 			toolName: event.toolName,
 			summary: summarize(request.input),
 			outcome: answered ? { action: "human", why: "answered before the review finished" } : outcome,
 			strictness: active.strictness,
 			ms: Date.now() - started,
-			...(usage ? { model: active.model, usage } : {}),
+			...(spent ? { model: active.model, usage: spent } : {}),
 		});
-		if (auditError) ctx.ui.notify(`auto-review audit write failed: ${auditError}`, "warning");
 	});
 
 	const z = pi.zod;
@@ -259,11 +423,12 @@ export const createExtension = (paths: Paths) => (pi: ExtensionAPI) => {
 	});
 
 	pi.registerCommand("autoreview", {
-		description: "Auto-review of tool approvals: on | off | status | model [provider/id] | usage | memory | forget <id> | retention [days] | strictness [level]",
+		description: "Auto-review of tool approvals: on | off | status | blocked | model [provider/id] | usage | memory | forget <id> | retention [days] | strictness [level]",
 		getArgumentCompletions: completeSubcommand,
 		handler: async (args, ctx) => {
 			const [sub = "", ...rest] = args.trim().split(/\s+/);
 			const arg = rest.join(" ");
+			if (sub === "blocked") return reviewBlocked(ctx);
 			if (sub === "model") return chooseModel(ctx, arg);
 			if (sub === "usage") return showUsage(ctx);
 			if (sub === "memory") return ctx.ui.notify(describeMemory(loadMemory(paths.memory).entries, config.strictness !== "strict"), "info");

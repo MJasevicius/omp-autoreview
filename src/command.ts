@@ -10,6 +10,7 @@ export const SUBCOMMANDS: readonly Subcommand[] = [
 	{ label: "status", value: "status", description: "Show state, model, timeout and audit path" },
 	{ label: "on", value: "on", description: "Resume answering approval prompts" },
 	{ label: "off", value: "off", description: "Stop answering approval prompts for this session" },
+	{ label: "blocked", value: "blocked", description: "Recently blocked calls: approve one so the agent may retry it" },
 	{ label: "model", value: "model", description: "Pick the classifier model, or set it with model <provider/id>" },
 	{ label: "usage", value: "usage", description: "Classifier tokens and estimated cost" },
 	{ label: "memory", value: "memory", description: "List the preferences the classifier remembers" },

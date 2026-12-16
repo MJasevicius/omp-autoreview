@@ -4,7 +4,16 @@ import { AUTO_APPROVE, decide, type GateConfig, type Outcome } from "../src/gate
 import type { RuleId } from "../src/route";
 import { type Authorization, type Risk, type Verdict, VerdictError } from "../src/verdict";
 
-const CONFIG: GateConfig = { humanOnlyTools: ["delete"], protectedPaths: ["/Users/dev/.omp"], maxConsecutiveDenials: 3, relaxed: [], strictness: "normal", cwd: "/Users/dev/repo" };
+const CONFIG: GateConfig = {
+	humanOnlyTools: ["delete"],
+	protectedPaths: ["/Users/dev/.omp"],
+	maxConsecutiveDenials: 3,
+	maxTotalDenials: 20,
+	relaxed: [],
+	strictness: "normal",
+	cwd: "/Users/dev/repo",
+	approveLocalEdits: false,
+};
 const verdict = (decision: Verdict["decision"], risk: Risk = decision === "allow" ? "low" : "high", authorization: Authorization = "implied"): Verdict => ({
 	decision,
 	risk,
@@ -12,8 +21,8 @@ const verdict = (decision: Verdict["decision"], risk: Risk = decision === "allow
 	reason: `${decision} reason`,
 });
 
-async function run(input: unknown, config: GateConfig, reviews: Array<Verdict | Error>, startDenials = 0, toolName = "bash", reason?: string) {
-	const state = { consecutiveDenials: startDenials };
+async function run(input: unknown, config: GateConfig, reviews: Array<Verdict | Error>, startDenials = 0, toolName = "bash", reason?: string, startTotal = 0) {
+	const state = { consecutiveDenials: startDenials, totalDenials: startTotal };
 	let calls = 0;
 	const outcomes: Outcome[] = [];
 	for (const _ of reviews) {
@@ -29,7 +38,36 @@ async function run(input: unknown, config: GateConfig, reviews: Array<Verdict | 
 }
 
 describe("decide", () => {
-	const cases: Array<{ name: string; toolName?: string; reason?: string; command?: string; relaxed?: RuleId[]; strictness?: Strictness; reviews: Array<Verdict | Error>; startDenials?: number; want: Outcome["action"][]; reviewCalls: number; last?: Outcome }> = [
+	const cases: Array<{
+		name: string;
+		toolName?: string;
+		reason?: string;
+		command?: string;
+		input?: unknown;
+		relaxed?: RuleId[];
+		strictness?: Strictness;
+		maxTotalDenials?: number;
+		approveLocalEdits?: boolean;
+		reviews: Array<Verdict | Error>;
+		startDenials?: number;
+		startTotal?: number;
+		want: Outcome["action"][];
+		reviewCalls: number;
+		last?: Outcome;
+	}> = [
+		{
+			name: "total denial limit escalates even when allows break the streak",
+			maxTotalDenials: 3,
+			reviews: [verdict("deny"), verdict("allow"), verdict("deny"), verdict("allow"), verdict("deny"), verdict("deny")],
+			want: ["deny", "approve", "deny", "approve", "ask", "deny"],
+			reviewCalls: 6,
+		},
+		{ name: "twentieth denial of the session goes to you", startTotal: 19, reviews: [verdict("deny")], want: ["ask"], reviewCalls: 1, last: { action: "ask", verdict: verdict("deny"), cause: "too many denials" } },
+		{ name: "streak limit is reported before the total limit", startDenials: 2, startTotal: 19, reviews: [verdict("deny")], want: ["ask"], reviewCalls: 1, last: { action: "ask", verdict: verdict("deny"), cause: "repeated denials" } },
+		{ name: "local edit inside the repo skips the classifier", toolName: "write", input: { path: "src/a.ts", content: "x" }, approveLocalEdits: true, reviews: [verdict("deny")], want: ["local"], reviewCalls: 0 },
+		{ name: "local edit outside the repo is reviewed", toolName: "write", input: { path: "/tmp/a.ts", content: "x" }, approveLocalEdits: true, reviews: [verdict("allow")], want: ["approve"], reviewCalls: 1 },
+		{ name: "local edits are reviewed when the flag is off", toolName: "write", input: { path: "src/a.ts", content: "x" }, reviews: [verdict("allow")], want: ["approve"], reviewCalls: 1 },
+		{ name: "protected path edit stays human with local edits on", toolName: "write", input: { path: "/Users/dev/.omp/agent/config.yml", content: "x" }, approveLocalEdits: true, reviews: [verdict("allow")], want: ["human"], reviewCalls: 0 },
 		{ name: "escalated ask names repeated denials", startDenials: 2, reviews: [verdict("deny")], want: ["ask"], reviewCalls: 1, last: { action: "ask", verdict: verdict("deny"), cause: "repeated denials" } },
 		{ name: "allow approves", reviews: [verdict("allow")], want: ["approve"], reviewCalls: 1 },
 		{ name: "deny goes back to agent", reviews: [verdict("deny")], want: ["deny"], reviewCalls: 1 },
@@ -69,8 +107,8 @@ describe("decide", () => {
 
 	for (const c of cases) {
 		test(c.name, async () => {
-			const config = { ...CONFIG, relaxed: c.relaxed ?? [], strictness: c.strictness ?? "normal" };
-			const { outcomes, calls } = await run({ command: c.command ?? "make test" }, config, c.reviews, c.startDenials, c.toolName, c.reason);
+			const config = { ...CONFIG, relaxed: c.relaxed ?? [], strictness: c.strictness ?? "normal", maxTotalDenials: c.maxTotalDenials ?? 20, approveLocalEdits: c.approveLocalEdits ?? false };
+			const { outcomes, calls } = await run(c.input ?? { command: c.command ?? "make test" }, config, c.reviews, c.startDenials, c.toolName, c.reason, c.startTotal);
 			expect(outcomes.map(outcome => outcome.action)).toEqual(c.want);
 			expect(calls).toBe(c.reviewCalls);
 			if (c.last) expect(outcomes.at(-1)).toEqual(c.last);

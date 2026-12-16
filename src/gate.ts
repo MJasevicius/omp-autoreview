@@ -1,24 +1,29 @@
 import type { Strictness } from "./config";
-import { type ApprovalRequest, type RuleId, route, strictRule } from "./route";
+import { type ApprovalRequest, editsInsideCwd, type RuleId, route, strictRule } from "./route";
 import { type Authorization, type Risk, type Verdict, VerdictError } from "./verdict";
 
 export interface GateConfig {
 	humanOnlyTools: string[];
 	protectedPaths: string[];
 	maxConsecutiveDenials: number;
+	maxTotalDenials: number;
 	relaxed: RuleId[];
 	strictness: Strictness;
 	cwd: string;
+	approveLocalEdits: boolean;
 }
 
 export interface GateState {
 	consecutiveDenials: number;
+	totalDenials: number;
 }
 
-export type AskCause = "classifier" | "repeated denials" | "strictness";
+export type AskCause = "classifier" | "repeated denials" | "too many denials" | "strictness";
 
 export type Outcome =
 	| { action: "human"; why: string }
+	| { action: "local"; why: string }
+	| { action: "granted"; why: string }
 	| { action: "approve"; verdict: Verdict }
 	| { action: "deny"; verdict: Verdict }
 	| { action: "ask"; verdict: Verdict; cause: AskCause }
@@ -51,6 +56,7 @@ export async function decide(request: ApprovalRequest, config: GateConfig, state
 		const why = strictRule(request, config.cwd, home);
 		if (why) return { action: "human", why };
 	}
+	if (config.approveLocalEdits && editsInsideCwd(request, config.cwd, home)) return { action: "local", why: "file edit inside the working directory" };
 	let verdict: Verdict;
 	try {
 		verdict = await review(request);
@@ -68,9 +74,14 @@ export async function decide(request: ApprovalRequest, config: GateConfig, state
 			return { action: "ask", verdict, cause: "classifier" };
 		case "deny":
 			state.consecutiveDenials += 1;
+			state.totalDenials += 1;
 			if (state.consecutiveDenials >= config.maxConsecutiveDenials) {
 				state.consecutiveDenials = 0;
 				return { action: "ask", verdict, cause: "repeated denials" };
+			}
+			if (state.totalDenials >= config.maxTotalDenials) {
+				state.totalDenials = 0;
+				return { action: "ask", verdict, cause: "too many denials" };
 			}
 			return { action: "deny", verdict };
 	}
